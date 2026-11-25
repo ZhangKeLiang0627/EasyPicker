@@ -19,6 +19,9 @@ namespace
     bool rampComplete = false;
     uint32_t rampStartMs = 0;
 
+    uint32_t lastCycleUs = 0;
+    uint32_t cycleMaxUs = 0;
+
     MotionControlType toSimpleFocMode(MOTOR::Mode mode)
     {
         switch (mode)
@@ -144,6 +147,9 @@ void HAL_Board::motorEnable()
     rampComplete = false;
     rampStartMs = millis();
 
+    lastCycleUs = micros();
+    cycleMaxUs = 0;
+
     bldcMotor.enable();
     motor.enabled = true;
     printf("motor: enabled, ramping to %.2f rad/s over %.1fs\n",
@@ -170,6 +176,18 @@ void HAL_Board::motorUpdate()
     {
         return;
     }
+
+    const uint32_t nowUs = micros();
+    const uint32_t deltaUs = nowUs - lastCycleUs;
+    lastCycleUs = nowUs;
+
+    if (deltaUs > cycleMaxUs)
+    {
+        cycleMaxUs = deltaUs;
+    }
+
+    motor.cycleUs = deltaUs;
+    motor.cycleMaxUs = cycleMaxUs;
 
     if (!rampComplete)
     {

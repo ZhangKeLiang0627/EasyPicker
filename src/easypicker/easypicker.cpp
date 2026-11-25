@@ -203,12 +203,12 @@ namespace
             return;
         }
 
-        printf("motor: enabled=%d mode=%d target=%.2f rad/s | vq=%.2f vd=%.2f\n",
+        printf("motor: enabled=%d target=%.2f rad/s | vq=%.2f | cycle max=%luus now=%luus\n",
                motor.enabled ? 1 : 0,
-               static_cast<int>(motor.mode),
                motor.target,
                motor.voltageQ,
-               motor.voltageD);
+               (unsigned long)motor.cycleMaxUs,
+               (unsigned long)motor.cycleUs);
     }
 
     void printEncoder()
@@ -253,8 +253,7 @@ void EASYPICKER::Setup()
 void EASYPICKER::Loop()
 {
     HAL::ImuUpdate();
-    HAL::MotorUpdate();
-    HAL::EncoderUpdate();
+    HAL::PowerPoll();
     pollCan();
 
     uint32_t now = HAL::Millis();
@@ -286,7 +285,6 @@ void EASYPICKER::Loop()
     if (now - lastPowerPrintMs >= kPowerPrintIntervalMs)
     {
         lastPowerPrintMs = now;
-        HAL::PowerUpdate();
         printPower();
     }
 

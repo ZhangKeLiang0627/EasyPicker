@@ -13,7 +13,7 @@ public:
     void canUpdate() override;
     bool canSend(const CAN::Frame& frame) override;
     void powerInit() override;
-    void powerUpdate() override;
+    void powerPoll() override;
     uint16_t powerVinRaw() override;
     uint16_t powerTempRaw() override;
     bool powerCalibrateVin(float realVolts) override;

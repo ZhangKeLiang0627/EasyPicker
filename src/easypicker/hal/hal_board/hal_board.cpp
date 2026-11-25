@@ -6,6 +6,21 @@
 namespace
 {
     constexpr uint8_t kBoardIdPins[HAL_BOARD_ID_COUNT] = {HAL_PIN_BOARD_ID0, HAL_PIN_BOARD_ID1, HAL_PIN_BOARD_ID2};
+
+#if HAL_FOC_TASK
+    TaskHandle_t focTaskHandle = nullptr;
+
+    void focTaskEntry(void*)
+    {
+        TickType_t lastWake = xTaskGetTickCount();
+        for (;;)
+        {
+            HAL::EncoderUpdate();
+            HAL::MotorUpdate();
+            vTaskDelayUntil(&lastWake, pdMS_TO_TICKS(HAL_FOC_TASK_INTERVAL_MS));
+        }
+    }
+#endif
 } // namespace
 
 void HAL_Board::boardIdInit()
@@ -45,7 +60,6 @@ void HAL_Board::init()
 
     boardIdInit();
     powerInit();
-    powerUpdate();
     rgbInit();
     sensorInit();
     canInit();
@@ -67,6 +81,20 @@ void HAL_Board::init()
            power.vinMillivolts,
            power.ntcOhm,
            power.temperatureC);
+
+#if HAL_FOC_TASK
+    xTaskCreatePinnedToCore(focTaskEntry,
+                            "foc",
+                            HAL_FOC_TASK_STACK,
+                            nullptr,
+                            HAL_FOC_TASK_PRIORITY,
+                            &focTaskHandle,
+                            HAL_FOC_TASK_CORE);
+    printf("foc task: core %d, priority %d, %dms interval\n",
+           HAL_FOC_TASK_CORE,
+           HAL_FOC_TASK_PRIORITY,
+           HAL_FOC_TASK_INTERVAL_MS);
+#endif
 }
 
 void HAL_Board::reboot() { ESP.restart(); }

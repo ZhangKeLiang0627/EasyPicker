@@ -88,6 +88,8 @@ struct Data
     float angle = 0.0f;
     float voltageQ = 0.0f;
     float voltageD = 0.0f;
+    uint32_t cycleUs = 0;
+    uint32_t cycleMaxUs = 0;
     float currentA = 0.0f;
     float currentB = 0.0f;
     float currentC = 0.0f;
@@ -152,8 +154,8 @@ public:
 
     static void PowerInit() { Get()->powerInit(); }
     virtual void powerInit() {}
-    static void PowerUpdate() { Get()->powerUpdate(); }
-    virtual void powerUpdate() {}
+    static void PowerPoll() { Get()->powerPoll(); }
+    virtual void powerPoll() {}
     static POWER::Data& GetPowerData() { return Get()->power; }
 
     static uint16_t PowerVinRaw() { return Get()->powerVinRaw(); }
