@@ -10,10 +10,11 @@ namespace
 {
     constexpr uint32_t kImuPrintIntervalMs = 200;
     constexpr uint32_t kEncoderPrintIntervalMs = 200;
-    constexpr uint32_t kMotorPrintIntervalMs = 1000;
+    constexpr uint32_t kMotorPrintIntervalMs = 500;
     constexpr uint32_t kCanStatusIntervalMs = 1000;
     constexpr uint32_t kPowerPrintIntervalMs = 1000;
     constexpr uint32_t kRgbStepIntervalMs = 40;
+    constexpr uint32_t kMotorEnableDelayMs = 2000;
 
     constexpr uint8_t kCmdGetCurrent = 0x21;
     constexpr uint8_t kCmdGetVelocity = 0x22;
@@ -26,6 +27,7 @@ namespace
     uint32_t lastPowerPrintMs = 0;
     uint32_t lastRgbStepMs = 0;
     uint16_t rgbHue = 0;
+    bool motorEnableIssued = false;
 
     RGB::Color hueToColor(uint16_t hue)
     {
@@ -201,14 +203,12 @@ namespace
             return;
         }
 
-        printf("motor: enabled=%d target=%.2f | vq=%.2f vd=%.2f | cur %.2f %.2f %.2f A\n",
+        printf("motor: enabled=%d mode=%d target=%.2f rad/s | vq=%.2f vd=%.2f\n",
                motor.enabled ? 1 : 0,
+               static_cast<int>(motor.mode),
                motor.target,
                motor.voltageQ,
-               motor.voltageD,
-               motor.currentA,
-               motor.currentB,
-               motor.currentC);
+               motor.voltageD);
     }
 
     void printEncoder()
@@ -220,9 +220,10 @@ namespace
             return;
         }
 
-        printf("enc: raw=%5u/16383 deg=%7.2f magnet=%d spread=%2u zero=%lu reads=%lu\n",
+        printf("enc: raw=%5u/16383 deg=%7.2f vel=%+7.3f rev/s magnet=%d spread=%2u zero=%lu reads=%lu\n",
                enc.rawAngle,
                enc.angleDeg,
+               enc.velocityRevPerSec,
                enc.magnetDetected ? 1 : 0,
                enc.rawSpread,
                (unsigned long)enc.zeroReadCount,
@@ -257,6 +258,12 @@ void EASYPICKER::Loop()
     pollCan();
 
     uint32_t now = HAL::Millis();
+
+    if (!motorEnableIssued && now >= kMotorEnableDelayMs)
+    {
+        motorEnableIssued = true;
+        HAL::MotorEnable();
+    }
 
     if (now - lastEncoderPrintMs >= kEncoderPrintIntervalMs)
     {

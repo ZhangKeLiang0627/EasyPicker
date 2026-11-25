@@ -16,6 +16,9 @@ namespace
     bool initialized = false;
     MOTOR::Mode activeMode = MOTOR::Mode::velocityOpenLoop;
 
+    bool rampComplete = false;
+    uint32_t rampStartMs = 0;
+
     MotionControlType toSimpleFocMode(MOTOR::Mode mode)
     {
         switch (mode)
@@ -74,7 +77,7 @@ bool HAL_Board::motorInit()
     return false;
 #else
     pwmDriver.voltage_power_supply = HAL_MOTOR_VOLTAGE_SUPPLY;
-    pwmDriver.voltage_limit = HAL_MOTOR_VOLTAGE_LIMIT;
+    pwmDriver.voltage_limit = HAL_MOTOR_VOLTAGE_SUPPLY;
     pwmDriver.pwm_frequency = HAL_MOTOR_PWM_FREQUENCY;
     if (!pwmDriver.init())
     {
@@ -85,6 +88,9 @@ bool HAL_Board::motorInit()
     bldcMotor.linkDriver(&pwmDriver);
     bldcMotor.voltage_limit = HAL_MOTOR_VOLTAGE_LIMIT;
     bldcMotor.velocity_limit = HAL_MOTOR_VELOCITY_LIMIT;
+    bldcMotor.phase_resistance = HAL_MOTOR_PHASE_RESISTANCE;
+    bldcMotor.KV_rating = HAL_MOTOR_KV;
+    bldcMotor.current_limit = HAL_MOTOR_CURRENT_RATED;
     bldcMotor.controller = toSimpleFocMode(activeMode);
 
 #if HAL_MOTOR_CURRENT_SENSE
@@ -108,7 +114,16 @@ bool HAL_Board::motorInit()
 
     initialized = true;
     motor.installed = true;
-    printf("motor ready: %s, %d pole pairs\n", modeName(activeMode), HAL_MOTOR_POLE_PAIRS);
+    bldcMotor.target = HAL_MOTOR_OPENLOOP_TARGET;
+    motor.target = HAL_MOTOR_OPENLOOP_TARGET;
+
+    printf("motor ready: %s, %d pole pairs, Rs %.2f ohm, KV %.0f, Ilim %.2fA, Ulim %.1fV\n",
+           modeName(activeMode),
+           HAL_MOTOR_POLE_PAIRS,
+           HAL_MOTOR_PHASE_RESISTANCE,
+           HAL_MOTOR_KV,
+           HAL_MOTOR_CURRENT_RATED,
+           HAL_MOTOR_VOLTAGE_LIMIT);
     return true;
 #endif
 }
@@ -123,9 +138,17 @@ void HAL_Board::motorEnable()
 
     setDriverSleep(false);
     delay(HAL_MOTOR_SLEEP_WAKE_DELAY_MS);
+
+    bldcMotor.target = 0.0f;
+    motor.target = 0.0f;
+    rampComplete = false;
+    rampStartMs = millis();
+
     bldcMotor.enable();
     motor.enabled = true;
-    printf("motor: enabled\n");
+    printf("motor: enabled, ramping to %.2f rad/s over %.1fs\n",
+           HAL_MOTOR_OPENLOOP_TARGET,
+           HAL_MOTOR_RAMP_SECONDS);
 }
 
 void HAL_Board::motorDisable()
@@ -146,6 +169,22 @@ void HAL_Board::motorUpdate()
     if (!initialized || !motor.enabled)
     {
         return;
+    }
+
+    if (!rampComplete)
+    {
+        const uint32_t now = millis();
+        const float elapsed = static_cast<float>(now - rampStartMs) / 1000.0f;
+        const float fraction = elapsed / HAL_MOTOR_RAMP_SECONDS;
+        if (fraction >= 1.0f)
+        {
+            bldcMotor.target = HAL_MOTOR_OPENLOOP_TARGET;
+            rampComplete = true;
+        }
+        else
+        {
+            bldcMotor.target = HAL_MOTOR_OPENLOOP_TARGET * fraction;
+        }
     }
 
     bldcMotor.loopFOC();

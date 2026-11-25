@@ -75,6 +75,20 @@ void HAL_Board::powerInit()
     analogSetPinAttenuation(HAL_PIN_VBUS_ADC, ADC_11db);
     analogSetPinAttenuation(HAL_PIN_TEMP_ADC, ADC_11db);
 
+    powerUpdate();
+
+    if (power.vinVolts >= HAL_VIN_CAL_MIN_VOLTS)
+    {
+        powerCalibrateVin(HAL_VIN_CAL_REFERENCE);
+        powerUpdate();
+    }
+    else
+    {
+        printf("vin cal: skipped, only %.2fV present (need >= %.1fV)\n",
+               power.vinVolts,
+               HAL_VIN_CAL_MIN_VOLTS);
+    }
+
     describeCurve("vin", vinCurve);
     describeCurve("temp", tempCurve);
 }
@@ -105,13 +119,26 @@ bool HAL_Board::powerCalibrateVin(float realVolts)
     }
 
     const uint16_t raw = averageRaw(HAL_PIN_VBUS_ADC);
-    const float millivolts = realVolts * 1000.0f / HAL_VBUS_DIVIDER_RATIO;
-    if (!vinCurve.addPoint(raw, millivolts))
+    const float targetMillivolts = realVolts * 1000.0f / HAL_VBUS_DIVIDER_RATIO;
+
+    const float measuredBefore = readMillivolts(HAL_PIN_VBUS_ADC, vinCurve) * HAL_VBUS_DIVIDER_RATIO / 1000.0f;
+
+    vinCurve.clear();
+    vinCurve.addPoint(0, 0.0f);
+    if (!vinCurve.addPoint(raw, targetMillivolts))
     {
         return false;
     }
 
-    printf("vin cal: raw=%u -> %.2fV (%.1fmV at adc), %u point(s)\n", raw, realVolts, millivolts, vinCurve.pointCount());
+    const float measuredAfter = readMillivolts(HAL_PIN_VBUS_ADC, vinCurve) * HAL_VBUS_DIVIDER_RATIO / 1000.0f;
+    const float scale = realVolts / measuredBefore;
+
+    printf("vin cal: raw=%u, was %.2fV, now %.2fV (target %.2fV), scale x%.4f\n",
+           raw,
+           measuredBefore,
+           measuredAfter,
+           realVolts,
+           scale);
     return true;
 }
 
