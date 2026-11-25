@@ -123,7 +123,7 @@ bool HAL_Board::motorInit()
         bldcMotor.PID_velocity.P = HAL_MOTOR_VEL_PID_P;
         bldcMotor.PID_velocity.I = HAL_MOTOR_VEL_PID_I;
         bldcMotor.PID_velocity.output_ramp = HAL_MOTOR_VEL_PID_RAMP;
-        bldcMotor.PID_velocity.limit = HAL_MOTOR_VOLTAGE_LIMIT;
+        bldcMotor.PID_velocity.limit = HAL_MOTOR_PID_LIMIT;
         bldcMotor.LPF_velocity.Tf = HAL_MOTOR_VEL_LPF_TF;
         printf("motor: sensor linked, vel PID P=%.3f I=%.2f ramp=%.0f limit=%.2fV lpf=%.3f\n",
                HAL_MOTOR_VEL_PID_P,
@@ -273,13 +273,13 @@ void HAL_Board::motorUpdate()
     }
 
     const uint32_t elapsedMs = millis() - stallTestStartMs;
-    const bool shouldStall = elapsedMs >= HAL_MOTOR_STALL_TEST_AT_MS
-                             && elapsedMs < (HAL_MOTOR_STALL_TEST_AT_MS + HAL_MOTOR_STALL_TEST_HOLD_MS);
+    const uint32_t cycleMs = HAL_MOTOR_STALL_TEST_AT_MS + HAL_MOTOR_STALL_TEST_HOLD_MS;
+    const uint32_t phaseMs = elapsedMs % cycleMs;
+    const bool shouldStall = phaseMs >= HAL_MOTOR_STALL_TEST_AT_MS;
 
     if (shouldStall != stallActive)
     {
         stallActive = shouldStall;
-        pwmDriver.setPwm(0.0f, 0.0f, 0.0f);
         printf("stall test: %s at %lums\n", shouldStall ? "STALL" : "RELEASE", (unsigned long)elapsedMs);
     }
 
@@ -382,16 +382,38 @@ void HAL_Board::motorSetVelocityPid(float p, float i)
     {
         bldcMotor.PID_velocity.I = i;
     }
-    bldcMotor.PID_velocity.limit = bldcMotor.voltage_limit;
+    bldcMotor.PID_velocity.limit = HAL_MOTOR_PID_LIMIT;
 }
 
-void HAL_Board::motorPrintTuning()
+void HAL_Board::motorSetEnabled(bool enabled)
 {
-    printf("tune: P=%.4f I=%.4f lpf=%.4f lim=%.2fV target=%.3f rad/s vel=%.3f\n",
-           bldcMotor.PID_velocity.P,
-           bldcMotor.PID_velocity.I,
-           bldcMotor.LPF_velocity.Tf,
-           bldcMotor.voltage_limit,
-           bldcMotor.target,
-           bldcMotor.shaftVelocity());
+    if (enabled)
+    {
+        motorEnable();
+    }
+    else
+    {
+        motorDisable();
+    }
 }
+
+void HAL_Board::motorResetController()
+{
+    bldcMotor.PID_velocity.reset();
+    bldcMotor.shaft_velocity = 0.0f;
+    printf("tune: pid reset\n");
+}
+
+void HAL_Board::motorSetVelocityLpf(float lpf)
+{
+    if (!isnan(lpf) && lpf >= 0.0f)
+    {
+        bldcMotor.LPF_velocity.Tf = lpf;
+    }
+}
+
+float HAL_Board::motorVelocityP() { return bldcMotor.PID_velocity.P; }
+
+float HAL_Board::motorVelocityI() { return bldcMotor.PID_velocity.I; }
+
+float HAL_Board::motorVelocityLpf() { return bldcMotor.LPF_velocity.Tf; }

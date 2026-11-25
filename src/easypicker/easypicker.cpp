@@ -29,6 +29,7 @@ namespace
     uint32_t lastRgbStepMs = 0;
     uint16_t rgbHue = 0;
     bool motorEnableIssued = false;
+    bool printEnabled = true;
 
     RGB::Color hueToColor(uint16_t hue)
     {
@@ -249,6 +250,85 @@ namespace
         }
     }
 
+    void handleTuningLine(Stream& out, const char* line)
+    {
+        const char key = line[0];
+        const float value = atof(line + 1);
+
+        switch (key)
+        {
+            case 'p':
+            case 'P':
+                HAL::MotorSetVelocityPid(value, NAN);
+                out.printf("tune: P=%.4f\n", value);
+                break;
+            case 'i':
+            case 'I':
+                HAL::MotorSetVelocityPid(NAN, value);
+                out.printf("tune: I=%.4f\n", value);
+                break;
+            case 'v':
+            case 'V':
+                HAL::MotorSetTarget(value * 6.2831853f);
+                out.printf("tune: target=%.3f rev/s\n", value);
+                break;
+            case 't':
+            case 'T':
+                HAL::MotorSetTarget(value);
+                out.printf("tune: target=%.3f rad/s\n", value);
+                break;
+            case 'd':
+            case 'D':
+                out.printf("tune: P=%.4f I=%.4f lpf=%.4f\n",
+                           HAL::MotorVelocityP(),
+                           HAL::MotorVelocityI(),
+                           HAL::MotorVelocityLpf());
+                break;
+            case 's':
+            case 'S':
+            {
+                auto& motor = HAL::GetMotorData();
+                auto& enc = HAL::GetEncoderData();
+                out.printf("state: enable=%d vq=%+.3f win avg=%+.3f min=%+.3f max=%+.3f deg=%7.2f\n",
+                           motor.enabled ? 1 : 0,
+                           motor.voltageQ,
+                           motor.windowAvg,
+                           motor.windowMin,
+                           motor.windowMax,
+                           enc.angleDeg);
+                break;
+            }
+            case 'e':
+            case 'E':
+                HAL::MotorSetEnabled(value != 0.0f);
+                out.printf("tune: enabled=%d\n", value != 0.0f ? 1 : 0);
+                break;
+            case 'q':
+            case 'Q':
+                printEnabled = value != 0.0f;
+                out.printf("tune: prints %s\n", printEnabled ? "on" : "off");
+                break;
+            case 'f':
+            case 'F':
+                HAL::MotorSetVelocityLpf(value);
+                out.printf("tune: lpf=%.4f\n", value);
+                break;
+            case 'r':
+            case 'R':
+                HAL::MotorResetController();
+                out.print("tune: reset ok\n");
+                break;
+            case '?':
+            case 'h':
+            case 'H':
+                out.print("cmds: p<i> i<i> f<lpf> r<reset> v<rev/s> t<rad/s> e<0|1> q<0|1> d s ?\n");
+                break;
+            default:
+                out.printf("unknown: %s\n", line);
+                break;
+        }
+    }
+
     void pollSerialTuning()
     {
         static char line[32];
@@ -266,34 +346,7 @@ namespace
 
                 line[length] = '\0';
                 length = 0;
-
-                const char key = line[0];
-                const float value = atof(line + 1);
-
-                if (key == 'p' || key == 'P')
-                {
-                    HAL::MotorSetVelocityPid(value, NAN);
-                    printf("tune: P=%.4f\n", value);
-                }
-                else if (key == 'i' || key == 'I')
-                {
-                    HAL::MotorSetVelocityPid(NAN, value);
-                    printf("tune: I=%.4f\n", value);
-                }
-                else if (key == 'v' || key == 'V')
-                {
-                    HAL::MotorSetTarget(value * 6.2831853f);
-                    printf("tune: target=%.3f rev/s\n", value);
-                }
-                else if (key == 't' || key == 'T')
-                {
-                    HAL::MotorSetTarget(value);
-                    printf("tune: target=%.3f rad/s\n", value);
-                }
-                else if (key == 'd' || key == 'D')
-                {
-                    HAL::MotorPrintTuning();
-                }
+                handleTuningLine(Serial, line);
             }
             else if (length < sizeof(line) - 1)
             {
@@ -323,39 +376,42 @@ void EASYPICKER::Loop()
         HAL::MotorEnable();
     }
 
-    if (now - lastEncoderPrintMs >= kEncoderPrintIntervalMs)
+    if (printEnabled)
     {
-        lastEncoderPrintMs = now;
-        printEncoder();
-    }
+        if (now - lastEncoderPrintMs >= kEncoderPrintIntervalMs)
+        {
+            lastEncoderPrintMs = now;
+            printEncoder();
+        }
 
-    if (now - lastImuPrintMs >= kImuPrintIntervalMs)
-    {
-        lastImuPrintMs = now;
-        printImu();
-    }
+        if (now - lastImuPrintMs >= kImuPrintIntervalMs)
+        {
+            lastImuPrintMs = now;
+            printImu();
+        }
 
-    if (now - lastMotorPrintMs >= kMotorPrintIntervalMs)
-    {
-        lastMotorPrintMs = now;
-        printMotor();
-    }
+        if (now - lastMotorPrintMs >= kMotorPrintIntervalMs)
+        {
+            lastMotorPrintMs = now;
+            printMotor();
+        }
 
-    if (now - lastPowerPrintMs >= kPowerPrintIntervalMs)
-    {
-        lastPowerPrintMs = now;
-        printPower();
+        if (now - lastPowerPrintMs >= kPowerPrintIntervalMs)
+        {
+            lastPowerPrintMs = now;
+            printPower();
+        }
+
+        if (now - lastCanStatusMs >= kCanStatusIntervalMs)
+        {
+            lastCanStatusMs = now;
+            printCanStatus();
+        }
     }
 
     if (now - lastRgbStepMs >= kRgbStepIntervalMs)
     {
         lastRgbStepMs = now;
         updateRgb();
-    }
-
-    if (now - lastCanStatusMs >= kCanStatusIntervalMs)
-    {
-        lastCanStatusMs = now;
-        printCanStatus();
     }
 }

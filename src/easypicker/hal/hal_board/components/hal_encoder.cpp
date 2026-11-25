@@ -126,15 +126,17 @@ bool HAL_Board::encoderInit()
     SPI.begin(HAL_PIN_ENC_SCK, HAL_PIN_ENC_MISO, HAL_PIN_ENC_MOSI, HAL_PIN_ENC_CS);
 
     encoderSensor.begin(&SPI);
+    encoderSensor.min_elapsed_time = HAL_ENC_MIN_ELAPSED_TIME;
     encoderReady = true;
     encoder.installed = true;
 
-    printf("enc: spi %luHz mode3 sck=%d miso=%d mosi=%d cs=%d\n",
+    printf("enc: spi %luHz mode3 sck=%d miso=%d mosi=%d cs=%d velwindow=%.1fms\n",
            (unsigned long)HAL_ENC_SPI_HZ,
            HAL_PIN_ENC_SCK,
            HAL_PIN_ENC_MISO,
            HAL_PIN_ENC_MOSI,
-           HAL_PIN_ENC_CS);
+           HAL_PIN_ENC_CS,
+           HAL_ENC_MIN_ELAPSED_TIME * 1000.0f);
     return true;
 }
 

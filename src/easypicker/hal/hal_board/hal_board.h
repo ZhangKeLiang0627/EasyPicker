@@ -31,7 +31,12 @@ public:
     void motorSetMode(MOTOR::Mode mode) override;
     void motorSetTarget(float target) override;
     void motorSetVelocityPid(float p, float i) override;
-    void motorPrintTuning() override;
+    void motorSetVelocityLpf(float lpf) override;
+    void motorResetController() override;
+    void motorSetEnabled(bool enabled) override;
+    float motorVelocityP() override;
+    float motorVelocityI() override;
+    float motorVelocityLpf() override;
     bool encoderInit() override;
     void encoderUpdate() override;
     Sensor* encoderSensorPtr() override;

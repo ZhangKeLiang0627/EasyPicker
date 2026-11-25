@@ -201,8 +201,18 @@ public:
     virtual void motorSetTarget(float target) {}
     static void MotorSetVelocityPid(float p, float i) { Get()->motorSetVelocityPid(p, i); }
     virtual void motorSetVelocityPid(float p, float i) {}
-    static void MotorPrintTuning() { Get()->motorPrintTuning(); }
-    virtual void motorPrintTuning() {}
+    static void MotorSetVelocityLpf(float lpf) { Get()->motorSetVelocityLpf(lpf); }
+    virtual void motorSetVelocityLpf(float lpf) {}
+    static void MotorResetController() { Get()->motorResetController(); }
+    virtual void motorResetController() {}
+    static void MotorSetEnabled(bool enabled) { Get()->motorSetEnabled(enabled); }
+    virtual void motorSetEnabled(bool enabled) {}
+    static float MotorVelocityP() { return Get()->motorVelocityP(); }
+    virtual float motorVelocityP() { return 0.0f; }
+    static float MotorVelocityI() { return Get()->motorVelocityI(); }
+    virtual float motorVelocityI() { return 0.0f; }
+    static float MotorVelocityLpf() { return Get()->motorVelocityLpf(); }
+    virtual float motorVelocityLpf() { return 0.0f; }
     static MOTOR::Data& GetMotorData() { return Get()->motor; }
 
     static void FocTaskPause() { Get()->focPaused = true; }

@@ -1,102 +1,107 @@
 import re
 import statistics
-import sys
 import time
 
 import serial
 
-PORT = "COM11"
-BAUD = 115200
+PORT = "COM4"
+TARGET = 3.14
 
 
-def open_port():
-    port = serial.Serial(PORT, BAUD, timeout=0.2)
-    port.setDTR(False)
-    port.setRTS(True)
-    time.sleep(0.1)
-    port.setRTS(False)
-    time.sleep(0.1)
-    return port
-
-
-def collect(port, seconds):
+def ask(port, cmd, settle=0.12, window=0.5):
+    port.reset_input_buffer()
+    port.write((cmd + "\n").encode())
+    time.sleep(settle)
+    deadline = time.time() + window
     buf = b""
-    start = time.time()
-    while time.time() - start < seconds:
+    while time.time() < deadline:
         chunk = port.read(512)
         if chunk:
             buf += chunk
     return buf.decode("utf-8", errors="replace")
 
 
-def parse_velocity(text):
-    values = []
+def state(port):
+    text = ask(port, "s")
     for line in text.splitlines():
-        match = re.search(r"meas=([+-][\d.]+)", line)
+        match = re.search(
+            r"state: enable=(\d) vq=([+-][\d.]+) win avg=([+-][\d.]+) min=([+-][\d.]+) max=([+-][\d.]+)",
+            line,
+        )
         if match:
-            values.append(float(match.group(1)))
-    return values
+            return {
+                "enable": int(match.group(1)),
+                "vq": float(match.group(2)),
+                "avg": float(match.group(3)),
+                "min": float(match.group(4)),
+                "max": float(match.group(5)),
+            }
+    return None
 
 
-def score(values, target):
-    if len(values) < 10:
+def trial(port, p, i, lpf, settle):
+    ask(port, "p%.4f" % p)
+    ask(port, "i%.4f" % i)
+    ask(port, "f%.4f" % lpf)
+    ask(port, "v%.3f" % (TARGET / 6.2831853))
+    time.sleep(0.15)
+    ask(port, "r")
+    time.sleep(settle)
+
+    samples = []
+    for _ in range(5):
+        item = state(port)
+        if item:
+            samples.append(item)
+        time.sleep(0.3)
+
+    if len(samples) < 3:
         return None
 
-    tail = values[len(values) // 2:]
-    if not tail:
-        return None
+    avgs = [s["avg"] for s in samples]
+    mins = [s["min"] for s in samples]
+    maxs = [s["max"] for s in samples]
 
-    mean = statistics.mean(tail)
-    stdev = statistics.pstdev(tail)
-    error = abs(mean - target)
-
+    mean = statistics.mean(avgs)
     return {
-        "n": len(tail),
         "mean": mean,
-        "stdev": stdev,
-        "error": error,
-        "score": error + stdev,
+        "error": mean - TARGET,
+        "ripple": (statistics.mean(maxs) - statistics.mean(mins)) / 2.0 / TARGET,
+        "drift": statistics.pstdev(avgs),
     }
 
 
-def trial(port, p, i, target_rev, settle=6.0, measure=8.0):
-    port.write(("p%.4f\n" % p).encode())
-    port.write(("i%.4f\n" % i).encode())
-    port.write(("v%.3f\n" % target_rev).encode())
-    time.sleep(settle)
-    port.reset_input_buffer()
-    text = collect(port, measure)
-    return score(parse_velocity(text), target_rev)
-
-
 def main():
-    target_rev = float(sys.argv[1]) if len(sys.argv) > 1 else 0.5
+    port = serial.Serial(PORT, 115200, timeout=0.25, write_timeout=1.5)
+    time.sleep(0.4)
+    ask(port, "q0")
+    print("target %.2f rad/s, quiet mode on" % TARGET)
 
-    port = open_port()
-    print("target = %.3f rev/s" % target_rev)
-    time.sleep(3)
-
-    grid_p = [0.005, 0.01, 0.02, 0.03, 0.05]
-    grid_i = [0.0, 0.2, 0.5, 1.0, 2.0]
+    grid = [(p, i, 0.03) for p in (0.01, 0.02, 0.04, 0.06) for i in (0.2, 0.5, 1.0)]
+    grid += [(p, 0.5, lpf) for lpf in (0.06, 0.12) for p in (0.02, 0.04)]
 
     results = []
-    for p in grid_p:
-        for i in grid_i:
-            result = trial(port, p, i, target_rev)
-            if result is None:
-                print("P=%.3f I=%.2f -> no data" % (p, i))
-                continue
-            results.append((result["score"], p, i, result))
-            print("P=%.3f I=%.2f | mean=%+.3f std=%.3f err=%.3f score=%.3f"
-                  % (p, i, result["mean"], result["stdev"], result["error"], result["score"]))
+    for p, i, lpf in grid:
+        item = trial(port, p, i, lpf, settle=5.0)
+        if item is None:
+            print("P=%.3f I=%.2f LPF=%.3f -> no data" % (p, i, lpf))
+            continue
+        score = abs(item["error"]) / TARGET + item["ripple"] + item["drift"]
+        results.append((score, p, i, lpf, item))
+        print(
+            "P=%.3f I=%.2f LPF=%.3f | mean=%+.3f err=%+.3f ripple=%5.1f%% drift=%.3f"
+            % (p, i, lpf, item["mean"], item["error"], item["ripple"] * 100, item["drift"])
+        )
 
     port.close()
 
-    results.sort(key=lambda item: item[0])
-    print("\n=== best 5 ===")
-    for s, p, i, r in results[:5]:
-        print("P=%.3f I=%.2f | mean=%+.3f std=%.3f err=%.3f"
-              % (p, i, r["mean"], r["stdev"], r["error"]))
+    results.sort(key=lambda row: row[0])
+    print("\n=== best 4 ===")
+    for score, p, i, lpf, item in results[:4]:
+        print(
+            "P=%.3f I=%.2f LPF=%.3f | mean=%+.3f err=%+.3f ripple=%5.1f%% score=%.3f"
+            % (p, i, lpf, item["mean"], item["error"], item["ripple"] * 100, score)
+        )
 
 
 if __name__ == "__main__":
