@@ -103,8 +103,10 @@ struct Data
     bool communicationOk = false;
     bool magnetDetected = false;
     uint16_t rawAngle = 0;
+    uint16_t rawSpread = 0;
     float angleDeg = 0.0f;
     uint32_t readCount = 0;
+    uint32_t zeroReadCount = 0;
 };
 } // namespace ENCODER
 

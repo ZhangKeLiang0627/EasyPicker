@@ -10,8 +10,35 @@ namespace
     SPISettings encoderSpiSettings(HAL_ENC_SPI_HZ, MSBFIRST, SPI_MODE3);
     MagneticSensorMT6816 encoderSensor(HAL_PIN_ENC_CS, encoderSpiSettings);
 
+    constexpr uint8_t kWindowSize = 32;
+
+    uint16_t window[kWindowSize] = {0};
+    uint8_t windowIndex = 0;
+    uint8_t windowFilled = 0;
     bool encoderReady = false;
-    uint32_t silentReadCount = 0;
+
+    uint16_t windowSpread()
+    {
+        if (windowFilled < 2)
+        {
+            return 0;
+        }
+
+        uint16_t low = window[0];
+        uint16_t high = window[0];
+        for (uint8_t index = 1; index < windowFilled; index++)
+        {
+            if (window[index] < low)
+            {
+                low = window[index];
+            }
+            if (window[index] > high)
+            {
+                high = window[index];
+            }
+        }
+        return high - low;
+    }
 } // namespace
 
 bool HAL_Board::encoderInit()
@@ -49,12 +76,16 @@ void HAL_Board::encoderUpdate()
 
     if (raw == 0)
     {
-        silentReadCount++;
-    }
-    else
-    {
-        silentReadCount = 0;
+        encoder.zeroReadCount++;
     }
 
-    encoder.communicationOk = encoder.magnetDetected || (raw != 0) || silentReadCount < 32;
+    window[windowIndex] = raw;
+    windowIndex = static_cast<uint8_t>((windowIndex + 1) % kWindowSize);
+    if (windowFilled < kWindowSize)
+    {
+        windowFilled++;
+    }
+    encoder.rawSpread = windowSpread();
+
+    encoder.communicationOk = encoder.magnetDetected || (raw != 0);
 }

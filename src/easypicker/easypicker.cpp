@@ -202,11 +202,12 @@ namespace
             return;
         }
 
-        printf("enc: raw=%5u/16383 deg=%7.2f magnet=%d ok=%d reads=%lu\n",
+        printf("enc: raw=%5u/16383 deg=%7.2f magnet=%d spread=%2u zero=%lu reads=%lu\n",
                enc.rawAngle,
                enc.angleDeg,
                enc.magnetDetected ? 1 : 0,
-               enc.communicationOk ? 1 : 0,
+               enc.rawSpread,
+               (unsigned long)enc.zeroReadCount,
                (unsigned long)enc.readCount);
     }
 
