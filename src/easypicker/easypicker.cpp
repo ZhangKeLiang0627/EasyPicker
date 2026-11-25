@@ -132,45 +132,63 @@ namespace
     }
 
 #if HAL_CAN_DUMMY_MOTOR
-    bool replyDummyMotor(const CAN::Frame& query)
+    void replyDummyMotor(const CAN::Frame& query)
     {
         const uint8_t node = static_cast<uint8_t>(query.id >> 7);
         const uint8_t command = static_cast<uint8_t>(query.id & 0x7F);
 
-        if (node != 0 && node != HAL_CAN_DUMMY_NODE_ID)
+        if (node != 0 && node != HAL::GetCanNodeId())
         {
-            return false;
+            printf("can: ignore id=0x%03lX, node %u is not ours (we are %u)\n",
+                   (unsigned long)query.id,
+                   node,
+                   HAL::GetCanNodeId());
+            return;
         }
 
         if (command < kCmdGetCurrent || command > kCmdGetPosition)
         {
-            return false;
+            printf("can: ignore cmd 0x%02X, only 0x21-0x23 answered\n", command);
+            return;
         }
 
-        auto& imu = HAL::GetImuData();
+        auto& encoder = HAL::GetEncoderData();
 
         CAN::Frame reply;
-        reply.id = (static_cast<uint32_t>(HAL_CAN_DUMMY_NODE_ID) << 7) | command;
+        reply.id = (static_cast<uint32_t>(HAL::GetCanNodeId()) << 7) | command;
         reply.length = 8;
         memset(reply.data, 0, sizeof(reply.data));
 
         switch (command)
         {
             case kCmdGetPosition:
-                putFloat(reply.data, wrapDegrees(imu.yaw) / 360.0f);
+            {
+                const float revolutions = encoder.angleDeg / 360.0f;
+                putFloat(reply.data, revolutions);
+                printf("can: reply pos %.3f rev (enc %u)\n", revolutions, encoder.rawAngle);
                 break;
+            }
             case kCmdGetVelocity:
-                putFloat(reply.data, imu.gyroZ / 360.0f);
+            {
+                const float rps = encoder.velocityRevPerSec;
+                putFloat(reply.data, rps);
+                printf("can: reply vel %.3f rev/s\n", rps);
                 break;
+            }
             case kCmdGetCurrent:
                 putFloat(reply.data, 0.0f);
+                printf("can: reply cur 0.000 A (no sense yet)\n");
                 break;
             default:
-                return false;
+                return;
         }
 
         reply.data[4] = 1;
-        return HAL::CanSend(reply);
+
+        if (!HAL::CanSend(reply))
+        {
+            printf("can: reply tx failed, no ack on bus\n");
+        }
     }
 #endif
 
@@ -220,10 +238,7 @@ namespace
         {
             printCanFrame(frame);
 #if HAL_CAN_DUMMY_MOTOR
-            if (!replyDummyMotor(frame))
-            {
-                printf("no reply for id=0x%03lX\n", (unsigned long)frame.id);
-            }
+            replyDummyMotor(frame);
 #endif
         }
     }

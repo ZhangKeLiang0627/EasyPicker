@@ -37,7 +37,8 @@ A single-axis BLDC picker controller on ESP32-S3: 14-bit magnetic encoder, integ
 Two dependency constraints worth knowing before touching versions:
 
 - **SimpleFOC is pinned to 2.3.3.** From 2.3.4 the ESP32 driver moved from LEDC to MCPWM and requires ESP-IDF 5.x, which this platform does not provide.
-- **`Arduino-FOC-drivers` needs a prune step.** `motors/HybridStepperMotorOld` still targets the SimpleFOC 2.2 `int init()` signature and does not compile against 2.3.3. `scripts/prune_focdrivers.py` removes that one directory before the build; the remaining 66 sources compile cleanly. Delete the hook once upstream fixes it.
+
+- **`Arduino-FOC-drivers` v1.0.9 ships one module that does not compile.** Its `motors/HybridStepperMotorOld` still overrides `int init()`, but SimpleFOC 2.3.3 declares `void init()`. That single directory is excluded from the build by `scripts/prune_focdrivers.py`, wired in through `extra_scripts`, so it runs automatically — **no manual step, a plain `pio run` on a fresh clone works**. Note this is the *stepper* driver; this project drives a BLDC motor and never references it, so nothing used is removed. SimpleFOC itself is unmodified. Remove the hook once upstream corrects the signature (still present on `master`).
 
 ## Getting started
 

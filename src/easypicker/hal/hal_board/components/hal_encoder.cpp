@@ -11,11 +11,16 @@ namespace
     MagneticSensorMT6816 encoderSensor(HAL_PIN_ENC_CS, encoderSpiSettings);
 
     constexpr uint8_t kWindowSize = 32;
+    constexpr uint32_t kVelocityWindowMs = 50;
+    constexpr int32_t kRawWrap = HAL_ENC_RAW_MAX;
 
     uint16_t window[kWindowSize] = {0};
     uint8_t windowIndex = 0;
     uint8_t windowFilled = 0;
     bool encoderReady = false;
+
+    uint16_t velocityRefRaw = 0;
+    uint32_t velocityRefTick = 0;
 
     uint16_t windowSpread()
     {
@@ -51,6 +56,9 @@ bool HAL_Board::encoderInit()
     encoderSensor.init(&SPI);
     encoderReady = true;
     encoder.installed = true;
+
+    velocityRefRaw = encoderSensor.readRawAngle();
+    velocityRefTick = millis();
 
     printf("enc: spi %luHz mode3 sck=%d miso=%d mosi=%d cs=%d\n",
            (unsigned long)HAL_ENC_SPI_HZ,
@@ -88,4 +96,25 @@ void HAL_Board::encoderUpdate()
     encoder.rawSpread = windowSpread();
 
     encoder.communicationOk = encoder.magnetDetected || (raw != 0);
+
+    const uint32_t now = millis();
+    const uint32_t elapsed = now - velocityRefTick;
+    if (elapsed >= kVelocityWindowMs)
+    {
+        int32_t delta = static_cast<int32_t>(raw) - static_cast<int32_t>(velocityRefRaw);
+        if (delta > kRawWrap / 2)
+        {
+            delta -= kRawWrap;
+        }
+        else if (delta < -kRawWrap / 2)
+        {
+            delta += kRawWrap;
+        }
+
+        const float revolutions = static_cast<float>(delta) / static_cast<float>(kRawWrap);
+        encoder.velocityRevPerSec = revolutions * 1000.0f / static_cast<float>(elapsed);
+
+        velocityRefRaw = raw;
+        velocityRefTick = now;
+    }
 }

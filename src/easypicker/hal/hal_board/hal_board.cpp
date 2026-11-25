@@ -24,6 +24,12 @@ void HAL_Board::boardIdInit()
             boardId |= static_cast<uint8_t>(1 << index);
         }
     }
+
+#if HAL_CAN_NODE_FROM_DIP
+    canNodeId = boardId + HAL_CAN_NODE_OFFSET;
+#else
+    canNodeId = HAL_CAN_NODE_OFFSET;
+#endif
 }
 
 void HAL_Board::init()
@@ -46,11 +52,16 @@ void HAL_Board::init()
     motorInit();
     encoderInit();
 
-    printf("easypicker boot: %s, board id %u, imu %s, can %s\n",
+    printf("easypicker boot: %s, imu %s, can %s\n",
            type(),
-           boardId,
            imu.present ? "ready" : "missing",
            canStats.installed ? "ready" : "missing");
+    printf("board id: dip=%u -> can node=%u (dip id0=%d id1=%d id2=%d)\n",
+           boardId,
+           canNodeId,
+           digitalRead(HAL_PIN_BOARD_ID0),
+           digitalRead(HAL_PIN_BOARD_ID1),
+           digitalRead(HAL_PIN_BOARD_ID2));
     printf("power: vin %.2fV (%.0fmV) | ntc %.0f ohm | %.1fC\n",
            power.vinVolts,
            power.vinMillivolts,

@@ -105,6 +105,7 @@ struct Data
     uint16_t rawAngle = 0;
     uint16_t rawSpread = 0;
     float angleDeg = 0.0f;
+    float velocityRevPerSec = 0.0f;
     uint32_t readCount = 0;
     uint32_t zeroReadCount = 0;
 };
@@ -174,6 +175,7 @@ public:
     virtual void rgbShow() {}
 
     static uint8_t GetBoardId() { return Get()->boardId; }
+    static uint8_t GetCanNodeId() { return Get()->canNodeId; }
 
     static bool MotorInit() { return Get()->motorInit(); }
     virtual bool motorInit() { return false; }
@@ -202,6 +204,7 @@ protected:
     bool canHasPendingRx = false;
     POWER::Data power;
     uint8_t boardId = 0;
+    uint8_t canNodeId = 1;
     MOTOR::Data motor;
     ENCODER::Data encoder;
 };
