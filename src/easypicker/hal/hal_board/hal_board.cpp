@@ -1,0 +1,61 @@
+#include "hal_board.h"
+#include <Arduino.h>
+#include <cstdio>
+#include "hal_config.h"
+
+namespace
+{
+    constexpr uint8_t kBoardIdPins[HAL_BOARD_ID_COUNT] = {HAL_PIN_BOARD_ID0, HAL_PIN_BOARD_ID1, HAL_PIN_BOARD_ID2};
+} // namespace
+
+void HAL_Board::boardIdInit()
+{
+    boardId = 0;
+    for (uint8_t index = 0; index < HAL_BOARD_ID_COUNT; index++)
+    {
+        pinMode(kBoardIdPins[index], INPUT_PULLUP);
+    }
+
+    delay(2);
+    for (uint8_t index = 0; index < HAL_BOARD_ID_COUNT; index++)
+    {
+        if (digitalRead(kBoardIdPins[index]) == LOW)
+        {
+            boardId |= static_cast<uint8_t>(1 << index);
+        }
+    }
+}
+
+void HAL_Board::init()
+{
+    Serial.begin(115200);
+    delay(200);
+
+    pinMode(HAL_PIN_MOTOR_NSLEEP, OUTPUT);
+    digitalWrite(HAL_PIN_MOTOR_NSLEEP, LOW);
+    pinMode(HAL_PIN_MOTOR_NFAULT, INPUT);
+
+    pinMode(HAL_PIN_IMU_INT1, INPUT);
+
+    boardIdInit();
+    powerInit();
+    powerUpdate();
+    rgbInit();
+    sensorInit();
+    canInit();
+    motorInit();
+    encoderInit();
+
+    printf("easypicker boot: %s, board id %u, imu %s, can %s\n",
+           type(),
+           boardId,
+           imu.present ? "ready" : "missing",
+           canStats.installed ? "ready" : "missing");
+    printf("power: vin %.2fV (%.0fmV) | ntc %.0f ohm | %.1fC\n",
+           power.vinVolts,
+           power.vinMillivolts,
+           power.ntcOhm,
+           power.temperatureC);
+}
+
+void HAL_Board::reboot() { ESP.restart(); }
