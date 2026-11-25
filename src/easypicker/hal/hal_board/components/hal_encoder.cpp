@@ -1,26 +1,98 @@
 #include <Arduino.h>
 #include <SPI.h>
 #include <SimpleFOC.h>
-#include <encoders/mt6816/MagneticSensorMT6816.h>
+#include <encoders/mt6816/MT6816.h>
 #include "../hal_board.h"
 #include "../hal_config.h"
 
 namespace
 {
-    SPISettings encoderSpiSettings(HAL_ENC_SPI_HZ, MSBFIRST, SPI_MODE3);
-    MagneticSensorMT6816 encoderSensor(HAL_PIN_ENC_CS, encoderSpiSettings);
-
     constexpr uint8_t kWindowSize = 32;
-    constexpr uint32_t kVelocityWindowMs = 50;
-    constexpr int32_t kRawWrap = HAL_ENC_RAW_MAX;
+    constexpr float kTwoPi = 6.28318530718f;
+
+    class RobustMT6816 : public Sensor, public MT6816
+    {
+    public:
+        RobustMT6816(int cs, SPISettings settings) : MT6816(settings, cs) {}
+
+        void begin(SPIClass* spi)
+        {
+            MT6816::init(spi);
+            Sensor::init();
+        }
+
+        float getSensorAngle() override
+        {
+            const uint16_t raw = readRawAngle();
+            const uint32_t nowUs = micros();
+
+            if (raw == 0)
+            {
+                zeroRun++;
+                if (zeroRun > HAL_ENC_ZERO_TOLERANCE)
+                {
+                    hasValidAngle = false;
+                    return 0.0f;
+                }
+                return hasValidAngle ? lastAngle : 0.0f;
+            }
+
+            zeroRun = 0;
+
+            const float candidate = static_cast<float>(raw) / HAL_ENC_RAW_MAX * kTwoPi;
+
+            if (hasValidAngle)
+            {
+                const uint32_t elapsedUs = nowUs - lastTickUs;
+                float delta = candidate - lastAngle;
+                if (delta > kTwoPi * 0.5f)
+                {
+                    delta -= kTwoPi;
+                }
+                else if (delta < -kTwoPi * 0.5f)
+                {
+                    delta += kTwoPi;
+                }
+
+                const float elapsedSec = static_cast<float>(elapsedUs) * 1e-6f;
+                const float maxDelta = HAL_ENC_MAX_REV_PER_SEC * kTwoPi * elapsedSec + HAL_ENC_JUMP_SLACK_RAD;
+
+                if (fabsf(delta) > maxDelta)
+                {
+                    jumpRejects++;
+                    return lastAngle;
+                }
+            }
+
+            lastAngle = candidate;
+            lastTickUs = nowUs;
+            hasValidAngle = true;
+            return lastAngle;
+        }
+
+        float lastValidAngle() const { return lastAngle; }
+        bool hasAngle() const { return hasValidAngle; }
+        uint32_t rejects() const { return jumpRejects; }
+
+    private:
+        float lastAngle = 0.0f;
+        uint32_t lastTickUs = 0;
+        bool hasValidAngle = false;
+        uint8_t zeroRun = 0;
+        uint32_t jumpRejects = 0;
+    };
+
+    SPISettings encoderSpiSettings(HAL_ENC_SPI_HZ, MSBFIRST, SPI_MODE3);
+    RobustMT6816 encoderSensor(HAL_PIN_ENC_CS, encoderSpiSettings);
 
     uint16_t window[kWindowSize] = {0};
     uint8_t windowIndex = 0;
     uint8_t windowFilled = 0;
     bool encoderReady = false;
 
-    uint16_t velocityRefRaw = 0;
-    uint32_t velocityRefTick = 0;
+    float prevRawAngle = 0.0f;
+    uint32_t prevTickUs = 0;
+    bool hasPrev = false;
 
     uint16_t windowSpread()
     {
@@ -53,12 +125,9 @@ bool HAL_Board::encoderInit()
 
     SPI.begin(HAL_PIN_ENC_SCK, HAL_PIN_ENC_MISO, HAL_PIN_ENC_MOSI, HAL_PIN_ENC_CS);
 
-    encoderSensor.init(&SPI);
+    encoderSensor.begin(&SPI);
     encoderReady = true;
     encoder.installed = true;
-
-    velocityRefRaw = encoderSensor.readRawAngle();
-    velocityRefTick = millis();
 
     printf("enc: spi %luHz mode3 sck=%d miso=%d mosi=%d cs=%d\n",
            (unsigned long)HAL_ENC_SPI_HZ,
@@ -76,18 +145,47 @@ void HAL_Board::encoderUpdate()
         return;
     }
 
-    const uint16_t raw = encoderSensor.readRawAngle();
-    encoder.rawAngle = raw;
-    encoder.angleDeg = static_cast<float>(raw) * 360.0f / static_cast<float>(HAL_ENC_RAW_MAX);
+    const uint16_t raw = static_cast<uint16_t>(encoderSensor.lastValidAngle() / kTwoPi * HAL_ENC_RAW_MAX);
+    encoder.rawAngle = raw >= HAL_ENC_RAW_MAX ? 0 : raw;
+    encoder.angleDeg = encoderSensor.lastValidAngle() * 360.0f / kTwoPi;
     encoder.magnetDetected = !encoderSensor.isNoMagneticReading();
     encoder.readCount++;
+
+    const uint32_t nowUs = micros();
+    if (hasPrev)
+    {
+        const uint32_t elapsedUs = nowUs - prevTickUs;
+        if (elapsedUs >= 50000u)
+        {
+            int32_t delta = static_cast<int32_t>(encoder.rawAngle) - static_cast<int32_t>(prevRawAngle);
+            if (delta > HAL_ENC_RAW_MAX / 2)
+            {
+                delta -= HAL_ENC_RAW_MAX;
+            }
+            else if (delta < -HAL_ENC_RAW_MAX / 2)
+            {
+                delta += HAL_ENC_RAW_MAX;
+            }
+
+            encoder.measuredRevPerSec =
+                static_cast<float>(delta) / HAL_ENC_RAW_MAX * 1000000.0f / static_cast<float>(elapsedUs);
+            prevRawAngle = encoder.rawAngle;
+            prevTickUs = nowUs;
+        }
+    }
+    else
+    {
+        prevRawAngle = encoder.rawAngle;
+        prevTickUs = nowUs;
+        hasPrev = true;
+    }
 
     if (raw == 0)
     {
         encoder.zeroReadCount++;
     }
 
-    window[windowIndex] = raw;
+    window[windowIndex] = encoder.rawAngle;
     windowIndex = static_cast<uint8_t>((windowIndex + 1) % kWindowSize);
     if (windowFilled < kWindowSize)
     {
@@ -95,26 +193,10 @@ void HAL_Board::encoderUpdate()
     }
     encoder.rawSpread = windowSpread();
 
-    encoder.communicationOk = encoder.magnetDetected || (raw != 0);
+    encoder.communicationOk = encoderSensor.hasAngle();
+}
 
-    const uint32_t now = millis();
-    const uint32_t elapsed = now - velocityRefTick;
-    if (elapsed >= kVelocityWindowMs)
-    {
-        int32_t delta = static_cast<int32_t>(raw) - static_cast<int32_t>(velocityRefRaw);
-        if (delta > kRawWrap / 2)
-        {
-            delta -= kRawWrap;
-        }
-        else if (delta < -kRawWrap / 2)
-        {
-            delta += kRawWrap;
-        }
-
-        const float revolutions = static_cast<float>(delta) / static_cast<float>(kRawWrap);
-        encoder.velocityRevPerSec = revolutions * 1000.0f / static_cast<float>(elapsed);
-
-        velocityRefRaw = raw;
-        velocityRefTick = now;
-    }
+Sensor* HAL_Board::encoderSensorPtr()
+{
+    return encoderReady ? &encoderSensor : nullptr;
 }

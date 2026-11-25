@@ -15,8 +15,11 @@ namespace
         TickType_t lastWake = xTaskGetTickCount();
         for (;;)
         {
-            HAL::EncoderUpdate();
-            HAL::MotorUpdate();
+            if (!HAL::IsFocPaused())
+            {
+                HAL::MotorUpdate();
+                HAL::EncoderUpdate();
+            }
             vTaskDelayUntil(&lastWake, pdMS_TO_TICKS(HAL_FOC_TASK_INTERVAL_MS));
         }
     }
@@ -63,8 +66,8 @@ void HAL_Board::init()
     rgbInit();
     sensorInit();
     canInit();
-    motorInit();
     encoderInit();
+    motorInit();
 
     printf("easypicker boot: %s, imu %s, can %s\n",
            type(),

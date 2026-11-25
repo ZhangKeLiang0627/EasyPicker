@@ -2,6 +2,8 @@
 #include <cstddef>
 #include <cstdint>
 
+class Sensor;
+
 namespace IMU
 {
 struct Data
@@ -82,6 +84,7 @@ struct Data
 {
     bool installed = false;
     bool enabled = false;
+    bool focReady = false;
     Mode mode = Mode::velocityOpenLoop;
     float target = 0.0f;
     float velocity = 0.0f;
@@ -90,6 +93,10 @@ struct Data
     float voltageD = 0.0f;
     uint32_t cycleUs = 0;
     uint32_t cycleMaxUs = 0;
+    float windowAvg = 0.0f;
+    float windowMin = 0.0f;
+    float windowMax = 0.0f;
+    uint16_t windowSamples = 0;
     float currentA = 0.0f;
     float currentB = 0.0f;
     float currentC = 0.0f;
@@ -108,6 +115,7 @@ struct Data
     uint16_t rawSpread = 0;
     float angleDeg = 0.0f;
     float velocityRevPerSec = 0.0f;
+    float measuredRevPerSec = 0.0f;
     uint32_t readCount = 0;
     uint32_t zeroReadCount = 0;
 };
@@ -191,13 +199,23 @@ public:
     virtual void motorSetMode(MOTOR::Mode mode) {}
     static void MotorSetTarget(float target) { Get()->motorSetTarget(target); }
     virtual void motorSetTarget(float target) {}
+    static void MotorSetVelocityPid(float p, float i) { Get()->motorSetVelocityPid(p, i); }
+    virtual void motorSetVelocityPid(float p, float i) {}
+    static void MotorPrintTuning() { Get()->motorPrintTuning(); }
+    virtual void motorPrintTuning() {}
     static MOTOR::Data& GetMotorData() { return Get()->motor; }
+
+    static void FocTaskPause() { Get()->focPaused = true; }
+    static void FocTaskResume() { Get()->focPaused = false; }
+    static bool IsFocPaused() { return Get()->focPaused; }
 
     static bool EncoderInit() { return Get()->encoderInit(); }
     virtual bool encoderInit() { return false; }
     static void EncoderUpdate() { Get()->encoderUpdate(); }
     virtual void encoderUpdate() {}
     static ENCODER::Data& GetEncoderData() { return Get()->encoder; }
+    static Sensor* EncoderSensorPtr() { return Get()->encoderSensorPtr(); }
+    virtual Sensor* encoderSensorPtr() { return nullptr; }
 
 protected:
     IMU::Data imu;
@@ -209,4 +227,5 @@ protected:
     uint8_t canNodeId = 1;
     MOTOR::Data motor;
     ENCODER::Data encoder;
+    volatile bool focPaused = false;
 };

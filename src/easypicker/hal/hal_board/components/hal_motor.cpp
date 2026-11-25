@@ -22,6 +22,17 @@ namespace
     uint32_t lastCycleUs = 0;
     uint32_t cycleMaxUs = 0;
 
+#if HAL_MOTOR_STALL_TEST
+    uint32_t stallTestStartMs = 0;
+    bool stallActive = false;
+#endif
+
+    float velocitySum = 0.0f;
+    uint16_t velocityCount = 0;
+    float velocityMin = 0.0f;
+    float velocityMax = 0.0f;
+    uint32_t velocityWindowStartMs = 0;
+
     MotionControlType toSimpleFocMode(MOTOR::Mode mode)
     {
         switch (mode)
@@ -65,7 +76,11 @@ bool HAL_Board::motorInit()
     setDriverSleep(true);
     pinMode(HAL_PIN_MOTOR_NFAULT, INPUT_PULLUP);
 
+#if HAL_MOTOR_CLOSED_LOOP
+    activeMode = MOTOR::Mode::velocity;
+#else
     activeMode = MOTOR::Mode::velocityOpenLoop;
+#endif
     motor.mode = activeMode;
 
 #if !HAL_MOTOR_ENABLE
@@ -94,7 +109,29 @@ bool HAL_Board::motorInit()
     bldcMotor.phase_resistance = HAL_MOTOR_PHASE_RESISTANCE;
     bldcMotor.KV_rating = HAL_MOTOR_KV;
     bldcMotor.current_limit = HAL_MOTOR_CURRENT_RATED;
+    bldcMotor.voltage_sensor_align = HAL_MOTOR_ALIGN_VOLTAGE;
     bldcMotor.controller = toSimpleFocMode(activeMode);
+
+    Sensor* sensor = HAL::EncoderSensorPtr();
+    if (sensor == nullptr)
+    {
+        printf("motor: encoder not ready, staying open loop\n");
+    }
+    else
+    {
+        bldcMotor.linkSensor(sensor);
+        bldcMotor.PID_velocity.P = HAL_MOTOR_VEL_PID_P;
+        bldcMotor.PID_velocity.I = HAL_MOTOR_VEL_PID_I;
+        bldcMotor.PID_velocity.output_ramp = HAL_MOTOR_VEL_PID_RAMP;
+        bldcMotor.PID_velocity.limit = HAL_MOTOR_VOLTAGE_LIMIT;
+        bldcMotor.LPF_velocity.Tf = HAL_MOTOR_VEL_LPF_TF;
+        printf("motor: sensor linked, vel PID P=%.3f I=%.2f ramp=%.0f limit=%.2fV lpf=%.3f\n",
+               HAL_MOTOR_VEL_PID_P,
+               HAL_MOTOR_VEL_PID_I,
+               HAL_MOTOR_VEL_PID_RAMP,
+               HAL_MOTOR_VOLTAGE_LIMIT,
+               HAL_MOTOR_VEL_LPF_TF);
+    }
 
 #if HAL_MOTOR_CURRENT_SENSE
     phaseCurrentSense.linkDriver(&pwmDriver);
@@ -117,8 +154,8 @@ bool HAL_Board::motorInit()
 
     initialized = true;
     motor.installed = true;
-    bldcMotor.target = HAL_MOTOR_OPENLOOP_TARGET;
-    motor.target = HAL_MOTOR_OPENLOOP_TARGET;
+    bldcMotor.target = HAL_MOTOR_CONTROL_TARGET;
+    motor.target = HAL_MOTOR_CONTROL_TARGET;
 
     printf("motor ready: %s, %d pole pairs, Rs %.2f ohm, KV %.0f, Ilim %.2fA, Ulim %.1fV\n",
            modeName(activeMode),
@@ -142,18 +179,58 @@ void HAL_Board::motorEnable()
     setDriverSleep(false);
     delay(HAL_MOTOR_SLEEP_WAKE_DELAY_MS);
 
+    HAL::FocTaskPause();
+    bldcMotor.enable();
+
+#if HAL_MOTOR_CLOSED_LOOP
+    if (bldcMotor.sensor != nullptr)
+    {
+        printf("motor: aligning sensor at %.1fV, %d pole pairs\n",
+               HAL_MOTOR_ALIGN_VOLTAGE,
+               HAL_MOTOR_POLE_PAIRS);
+
+        const float runLimit = bldcMotor.voltage_limit;
+        bldcMotor.voltage_limit = HAL_MOTOR_ALIGN_VOLTAGE;
+        bldcMotor.voltage_sensor_align = HAL_MOTOR_ALIGN_VOLTAGE;
+
+        const int alignResult = bldcMotor.initFOC();
+
+        bldcMotor.voltage_limit = runLimit;
+        motor.focReady = alignResult != 0;
+
+        printf("motor: initFOC -> %d (%s), zero_elec=%.3f rad, dir=%d\n",
+               alignResult,
+               motor.focReady ? "ok" : "failed",
+               bldcMotor.zero_electric_angle,
+               static_cast<int>(bldcMotor.sensor_direction));
+        if (!motor.focReady)
+        {
+            printf("motor: alignment failed, staying disabled\n");
+            bldcMotor.disable();
+            setDriverSleep(true);
+            HAL::FocTaskResume();
+            return;
+        }
+        printf("motor: run voltage limit %.2fV\n", runLimit);
+    }
+#endif
+
     bldcMotor.target = 0.0f;
     motor.target = 0.0f;
     rampComplete = false;
     rampStartMs = millis();
 
     lastCycleUs = micros();
+#if HAL_MOTOR_STALL_TEST
+    stallTestStartMs = millis();
+    stallActive = false;
+#endif
     cycleMaxUs = 0;
 
-    bldcMotor.enable();
     motor.enabled = true;
+    HAL::FocTaskResume();
     printf("motor: enabled, ramping to %.2f rad/s over %.1fs\n",
-           HAL_MOTOR_OPENLOOP_TARGET,
+           HAL_MOTOR_CONTROL_TARGET,
            HAL_MOTOR_RAMP_SECONDS);
 }
 
@@ -189,6 +266,30 @@ void HAL_Board::motorUpdate()
     motor.cycleUs = deltaUs;
     motor.cycleMaxUs = cycleMaxUs;
 
+#if HAL_MOTOR_STALL_TEST
+    if (stallTestStartMs == 0)
+    {
+        stallTestStartMs = millis();
+    }
+
+    const uint32_t elapsedMs = millis() - stallTestStartMs;
+    const bool shouldStall = elapsedMs >= HAL_MOTOR_STALL_TEST_AT_MS
+                             && elapsedMs < (HAL_MOTOR_STALL_TEST_AT_MS + HAL_MOTOR_STALL_TEST_HOLD_MS);
+
+    if (shouldStall != stallActive)
+    {
+        stallActive = shouldStall;
+        pwmDriver.setPwm(0.0f, 0.0f, 0.0f);
+        printf("stall test: %s at %lums\n", shouldStall ? "STALL" : "RELEASE", (unsigned long)elapsedMs);
+    }
+
+    if (stallActive)
+    {
+        pwmDriver.setPwm(0.0f, 0.0f, 0.0f);
+        return;
+    }
+#endif
+
     if (!rampComplete)
     {
         const uint32_t now = millis();
@@ -196,12 +297,12 @@ void HAL_Board::motorUpdate()
         const float fraction = elapsed / HAL_MOTOR_RAMP_SECONDS;
         if (fraction >= 1.0f)
         {
-            bldcMotor.target = HAL_MOTOR_OPENLOOP_TARGET;
+            bldcMotor.target = HAL_MOTOR_CONTROL_TARGET;
             rampComplete = true;
         }
         else
         {
-            bldcMotor.target = HAL_MOTOR_OPENLOOP_TARGET * fraction;
+            bldcMotor.target = HAL_MOTOR_CONTROL_TARGET * fraction;
         }
     }
 
@@ -212,6 +313,30 @@ void HAL_Board::motorUpdate()
     motor.voltageD = bldcMotor.voltage.d;
     motor.velocity = bldcMotor.shaftVelocity();
     motor.target = bldcMotor.target;
+
+    const float velocity = HAL::GetEncoderData().measuredRevPerSec * 6.2831853f;
+    velocitySum += velocity;
+    velocityCount++;
+    if (velocityCount == 1 || velocity < velocityMin)
+    {
+        velocityMin = velocity;
+    }
+    if (velocityCount == 1 || velocity > velocityMax)
+    {
+        velocityMax = velocity;
+    }
+
+    const uint32_t nowMs = millis();
+    if (nowMs - velocityWindowStartMs >= 1000u)
+    {
+        motor.windowAvg = velocityCount > 0 ? velocitySum / velocityCount : 0.0f;
+        motor.windowMin = velocityMin;
+        motor.windowMax = velocityMax;
+        motor.windowSamples = velocityCount;
+        velocitySum = 0.0f;
+        velocityCount = 0;
+        velocityWindowStartMs = nowMs;
+    }
 
 #if HAL_MOTOR_CURRENT_SENSE
     if (motor.currentSenseReady)
@@ -243,5 +368,30 @@ void HAL_Board::motorSetTarget(float target)
     if (initialized)
     {
         bldcMotor.target = target;
+        rampComplete = true;
     }
+}
+
+void HAL_Board::motorSetVelocityPid(float p, float i)
+{
+    if (!isnan(p))
+    {
+        bldcMotor.PID_velocity.P = p;
+    }
+    if (!isnan(i))
+    {
+        bldcMotor.PID_velocity.I = i;
+    }
+    bldcMotor.PID_velocity.limit = bldcMotor.voltage_limit;
+}
+
+void HAL_Board::motorPrintTuning()
+{
+    printf("tune: P=%.4f I=%.4f lpf=%.4f lim=%.2fV target=%.3f rad/s vel=%.3f\n",
+           bldcMotor.PID_velocity.P,
+           bldcMotor.PID_velocity.I,
+           bldcMotor.LPF_velocity.Tf,
+           bldcMotor.voltage_limit,
+           bldcMotor.target,
+           bldcMotor.shaftVelocity());
 }

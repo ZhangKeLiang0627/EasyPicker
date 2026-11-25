@@ -1,6 +1,8 @@
 #pragma once
 #include "../hal.h"
 
+class Sensor;
+
 class HAL_Board : public HAL
 {
 public:
@@ -28,8 +30,11 @@ public:
     void motorUpdate() override;
     void motorSetMode(MOTOR::Mode mode) override;
     void motorSetTarget(float target) override;
+    void motorSetVelocityPid(float p, float i) override;
+    void motorPrintTuning() override;
     bool encoderInit() override;
     void encoderUpdate() override;
+    Sensor* encoderSensorPtr() override;
 
 private:
     void sensorInit();

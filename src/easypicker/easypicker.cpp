@@ -1,4 +1,5 @@
 #include "easypicker.h"
+#include <Arduino.h>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -203,31 +204,35 @@ namespace
             return;
         }
 
-        printf("motor: enabled=%d target=%.2f rad/s | vq=%.2f | cycle max=%luus now=%luus\n",
+        printf("motor: enabled=%d tgt=%.2f | vq=%+.2f | win avg=%+.3f min=%+.3f max=%+.3f n=%u | cyc=%luus\n",
                motor.enabled ? 1 : 0,
                motor.target,
                motor.voltageQ,
-               (unsigned long)motor.cycleMaxUs,
-               (unsigned long)motor.cycleUs);
+               motor.windowAvg,
+               motor.windowMin,
+               motor.windowMax,
+               motor.windowSamples,
+               (unsigned long)motor.cycleMaxUs);
     }
 
     void printEncoder()
     {
         auto& enc = HAL::GetEncoderData();
+        auto& motor = HAL::GetMotorData();
         if (!enc.installed)
         {
             printf("enc: not initialized\n");
             return;
         }
 
-        printf("enc: raw=%5u/16383 deg=%7.2f vel=%+7.3f rev/s magnet=%d spread=%2u zero=%lu reads=%lu\n",
-               enc.rawAngle,
+        const float targetRev = motor.target / 6.2831853f;
+        printf("enc: deg=%7.2f | lib=%+6.3f meas=%+6.3f tgt=%+6.3f rev/s | magnet=%d zero=%lu\n",
                enc.angleDeg,
-               enc.velocityRevPerSec,
+               motor.velocity / 6.2831853f,
+               enc.measuredRevPerSec,
+               targetRev,
                enc.magnetDetected ? 1 : 0,
-               enc.rawSpread,
-               (unsigned long)enc.zeroReadCount,
-               (unsigned long)enc.readCount);
+               (unsigned long)enc.zeroReadCount);
     }
 
     void pollCan()
@@ -243,6 +248,59 @@ namespace
 #endif
         }
     }
+
+    void pollSerialTuning()
+    {
+        static char line[32];
+        static uint8_t length = 0;
+
+        while (Serial.available() > 0)
+        {
+            const char ch = static_cast<char>(Serial.read());
+            if (ch == '\r' || ch == '\n')
+            {
+                if (length == 0)
+                {
+                    continue;
+                }
+
+                line[length] = '\0';
+                length = 0;
+
+                const char key = line[0];
+                const float value = atof(line + 1);
+
+                if (key == 'p' || key == 'P')
+                {
+                    HAL::MotorSetVelocityPid(value, NAN);
+                    printf("tune: P=%.4f\n", value);
+                }
+                else if (key == 'i' || key == 'I')
+                {
+                    HAL::MotorSetVelocityPid(NAN, value);
+                    printf("tune: I=%.4f\n", value);
+                }
+                else if (key == 'v' || key == 'V')
+                {
+                    HAL::MotorSetTarget(value * 6.2831853f);
+                    printf("tune: target=%.3f rev/s\n", value);
+                }
+                else if (key == 't' || key == 'T')
+                {
+                    HAL::MotorSetTarget(value);
+                    printf("tune: target=%.3f rad/s\n", value);
+                }
+                else if (key == 'd' || key == 'D')
+                {
+                    HAL::MotorPrintTuning();
+                }
+            }
+            else if (length < sizeof(line) - 1)
+            {
+                line[length++] = ch;
+            }
+        }
+    }
 } // namespace
 
 void EASYPICKER::Setup()
@@ -255,6 +313,7 @@ void EASYPICKER::Loop()
     HAL::ImuUpdate();
     HAL::PowerPoll();
     pollCan();
+    pollSerialTuning();
 
     uint32_t now = HAL::Millis();
 
