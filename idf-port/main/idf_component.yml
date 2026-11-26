@@ -1,0 +1,7 @@
+idf:
+  version: '>=5.0'
+
+espressif/esp_simplefoc:
+  version: '*'
+dependencies:
+  espressif/esp_simplefoc: ==1.4.2

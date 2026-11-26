@@ -1,0 +1,94 @@
+# EasyPicker on ESP-IDF
+
+An alternative to the PlatformIO/Arduino build at the repository root. It uses the
+official [`espressif/esp_simplefoc`](https://components.espressif.com/components/espressif/esp_simplefoc)
+component on ESP-IDF 5.4.1, keeping custom code to a minimum so the result can act as a
+reference for the hand-tuned loops in the Arduino build.
+
+Both builds coexist; this directory is the only difference.
+
+## Requirements
+
+- ESP-IDF **5.4.1** (the component declares `idf >= 5.0`)
+- FreeRTOS tick **must be 1000 Hz**; `sdkconfig.defaults` already sets it
+
+## Build
+
+The environment needs three variables exported before `idf.py` will run. On this machine:
+
+```powershell
+$env:IDF_TOOLS_PATH       = "D:\Programs\Espressif\v5.4.1"
+$env:IDF_PYTHON_ENV_PATH  = "D:\Programs\Espressif\v5.4.1\python_env\idf5.4_py3.11_env"
+$env:ESP_IDF_SHELL        = "powershell.exe"   # export.ps1 otherwise sees "powershell.EXE"
+. D:\Programs\Espressif\v5.4.1\frameworks\esp-idf-v5.4.1\export.ps1
+```
+
+`ESP_IDF_SHELL` matters: the export script derives the shell name from the parent process
+and gets `powershell.EXE`, which is not in its allowed list.
+
+Then:
+
+```powershell
+idf.py -p COM11 flash      # flash over USB-Serial/JTAG
+idf.py -p COM4 monitor     # console is on UART0
+```
+
+Flashing and the console use different ports: the ROM loader answers on the USB
+Serial/JTAG port, while `printf`/`ESP_LOG` go to UART0.
+
+## Layout
+
+| File | Purpose |
+| --- | --- |
+| `main/main.cpp` | motor/driver/sensor setup, FOC task, serial commands |
+| `main/mt6816_sensor.cpp` | MT6816 14-bit encoder as a SimpleFOC `Sensor` |
+| `sdkconfig.defaults` | tick rate, target, watchdog, console |
+
+## Serial commands
+
+Same idea as the Arduino build but far smaller:
+
+| Command | Meaning |
+| --- | --- |
+| `e<0\|1>` | enable / disable |
+| `v<rev/s>` | velocity target |
+| `t<rad/s>` | velocity target, rad/s |
+| `x<deg>` | position step, relative |
+| `n<volts>` | torque target (voltage mode) |
+| `p<> i<> k<>` | velocity P, velocity I, position P |
+| `s` | state line |
+| `r` | encoder counters and loop rate |
+| `I` | re-run `initFOC` |
+| `W<volts>` | dump MCPWM timer and compare registers |
+| `P<pin>` | raw GPIO drive test |
+| `S<volts>` | open-loop rotating field, reports encoder travel |
+| `D<volts>` | static phase-A probe |
+| `L` | driver state, nSLEEP and nFAULT levels |
+
+## Notes that cost time to find
+
+**MT6816 needs CS setup/hold time.** With `cs_ena_pretrans = 0` the first bit after CS
+assertion was sampled too early, so the angle MSB read back as zero — the angle appeared to
+jump 180° and `initFOC()` failed with `zero_elec = -12345`. Setting `cs_ena_pretrans` and
+`cs_ena_posttrans` to 16 clocks fixed it; parity errors went to zero. The clock is 4 MHz so
+those 16 cycles cost only 4 µs per frame and the FOC loop still runs at 10 kHz.
+
+**SPI byte order.** The IDF SPI driver sends `tx_buffer` byte by byte, so a `uint16_t`
+command word goes out little-endian first. The frames must be built as explicit
+`uint8_t[2]` arrays, unlike Arduino's `transfer16()`.
+
+**Do not suspend the FOC task mid-cycle.** Suspending it while a polling SPI transaction is
+in flight leaves the driver stuck and every later read fails. Use a pause flag the loop
+checks instead.
+
+**nSLEEP reads back as 0 when the pin is output-only.** `pinMode(pin, OUTPUT)` leaves the
+input path disabled, so `gpio_get_level()` always returns 0 and looks like the driver is
+asleep. Reconfigure as `GPIO_MODE_INPUT_OUTPUT` before reading.
+
+**The FOC loop overwrites open-loop tests.** `motor.move()` runs every 100 µs, so a static
+or sweeping voltage written from the console is immediately replaced. Open-loop probes must
+pause the loop first.
+
+**Idle watchdog on core 1.** The FOC task never blocks, so it starves the idle task and
+trips the task watchdog. `CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU1=n` is set for that
+reason; it is intentional, not a workaround for a hang.
