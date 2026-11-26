@@ -3,3 +3,10 @@ managed_components/
 sdkconfig.old
 dependencies.lock
 *.log
+
+# build and flash transcripts, not sources
+fl.txt
+b1.txt
+buildlog.txt
+build_out.txt
+flash_out.txt
