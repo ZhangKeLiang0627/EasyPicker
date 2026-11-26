@@ -38,16 +38,17 @@ namespace
 
     constexpr int kPolePairs = 7;
     constexpr float kSupplyVoltage = 12.0f;
-    // Kept low on purpose, and not for motor protection: it is what keeps the
-    // duty cycle low enough for the low-side sampler to work.
-    //
-    // SVPWM centres the phase voltages on voltage_limit/2, so this value also sets
-    // the resting duty. At 3.0 V the bridge sits near 12.5 % and the all-low-side
-    // window is ~43 us; raising it to 12 V pushes duty to 50 % and the window down
-    // to ~25 us, which is less than the two adc_oneshot conversions take (~48 us).
-    // The sampler then reads outside the window, the d-axis loop integrates the
-    // error and rails, and the motor draws ~0.8 A of pure copper loss with no
-    // torque. Measured: id swung from -0.77 A to +0.59 A with ud pinned at the rail.
+    // Caps the Uq command and, because SVPWM centres the phase voltages on
+    // voltage_limit/2, also sets the resting duty cycle. Both roles matter: the
+    // duty cycle is what leaves room for the low-side current sampling window, so
+    // this cannot be pushed toward the 12 V supply without breaking the sampler.
+    // 3.0 V leaves the resting duty near 12.5 % and the window ~43 us, which is
+    // about the most the two conversions fit into. Measured thresholds:
+    //   3.0 V -> duty 12.5 %, window ~43.75 us -> id settles at -0.005 A (healthy)
+    //   6.0 V -> duty 25   %, window ~37.50 us -> broken, uq swings 4-4.8 V at rest
+    //  12.0 V -> duty 50   %, window ~25.00 us -> id rails -0.77..+0.59 A, heats up
+    // Above the threshold the sampler reads outside the all-low-side window, the
+    // d-axis integrates the error and the motor draws copper loss with no torque.
     constexpr float kVoltageLimit = 3.0f;
     constexpr float kCurrentSenseMvPerAmp = 271.2f;
     constexpr float kCurrentLimit = 0.3f;
