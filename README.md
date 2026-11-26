@@ -1,5 +1,5 @@
 <p align="center">
-<img src="https://capsule-render.vercel.app/api?type=waving&color=0:00C6FF,100:0072FF&height=200&section=header&text=EasyPicker&fontSize=64&fontColor=FFFFFF&animation=fadeIn&desc=PlatformIO%20%7C%20Arduino%20%7C%20ESP32-S3&descAlignY=72&descSize=18" />
+<img src="https://capsule-render.vercel.app/api?type=waving&color=0:00C6FF,100:0072FF&height=200&section=header&text=EasyPicker&fontSize=64&fontColor=FFFFFF&animation=fadeIn&desc=ESP-IDF%20%7C%20ESP32-S3&descAlignY=72&descSize=18" />
 </p>
 
 <h1 align="center">EasyPicker</h1>
@@ -9,6 +9,26 @@ A single-axis BLDC picker controller on ESP32-S3: 14-bit magnetic encoder, integ
 </p>
 
 ---
+
+## Repository layout
+
+- `firmware/` — the ESP-IDF implementation. This is what the default branch builds.
+  See [`firmware/README.md`](firmware/README.md) for its internals, tuning and measurements.
+- The Arduino/PlatformIO implementation lives on the `main` branch (`src/` plus
+  `platformio.ini`). The remainder of this document — features, current-sensing notes,
+  build notes and status — describes that port, and its measurements and quirks do not
+  carry over to `firmware/`. The pin tables apply to both.
+
+### Firmware quick start
+
+```sh
+cd firmware
+idf.py set-target esp32s3     # first time only
+idf.py build
+idf.py -p COMx flash
+```
+
+Console is on UART0 at 115200. Type `h` over serial for the command list.
 
 ## Features
 
@@ -124,14 +144,14 @@ an 8 ms window on absolute angle stays stable. Its integral is clamped to a smal
 (`HAL_MOTOR_VEL_INTEGRAL_LIMIT`) instead of the full current limit — clamping to 1 A let
 the integrator wind up while the rotor was stuck and then slam it free.
 
-## Build notes
+## Build notes (Arduino implementation, branch `main`)
 
 Two dependency constraints worth knowing before touching versions:
 - **SimpleFOC is pinned to 2.3.3.** From 2.3.4 the ESP32 driver moved from LEDC to MCPWM and requires ESP-IDF 5.x, which this platform does not provide.
 
 - **`Arduino-FOC-drivers` v1.0.9 ships one module that does not compile.** Its `motors/HybridStepperMotorOld` still overrides `int init()`, but SimpleFOC 2.3.3 declares `void init()`. That single directory is excluded from the build by `scripts/prune_focdrivers.py`, wired in through `extra_scripts`, so it runs automatically — **no manual step, a plain `pio run` on a fresh clone works**. Note this is the *stepper* driver; this project drives a BLDC motor and never references it, so nothing used is removed. SimpleFOC itself is unmodified. Remove the hook once upstream corrects the signature (still present on `master`).
 
-## Getting started
+### Getting started (Arduino implementation, branch `main`)
 
 ```sh
 pio run                                  # build
@@ -141,7 +161,7 @@ pio device monitor --baud 115200         # serial report
 
 Serial output reports IMU, encoder, power, CAN and motor state on independent schedules.
 
-## Status
+## Status (Arduino implementation, branch `main`)
 
 | Subsystem | State |
 | --- | --- |
