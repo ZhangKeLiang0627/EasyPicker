@@ -136,6 +136,7 @@ namespace
     uint16_t traceStrideCount = 0;
 
     bool useSvPwm = HAL_MOTOR_SVPWM != 0;
+    uint8_t adcClkDivNow = HAL_MOTOR_CS_SAR_CLK_DIV;
 
     float voltageLimitNow = HAL_MOTOR_VOLTAGE_LIMIT;
     float currentLimitNow = HAL_MOTOR_CURRENT_LIMIT;
@@ -383,7 +384,7 @@ namespace
         CLEAR_PERI_REG_MASK(SENS_SAR_MEAS1_MUX_REG, SENS_SAR1_DIG_FORCE);
         SET_PERI_REG_MASK(SENS_SAR_POWER_XPD_SAR_REG, SENS_SARCLK_EN);
         REG_SET_FIELD(SENS_SAR_POWER_XPD_SAR_REG, SENS_FORCE_XPD_SAR, 2);
-        REG_SET_FIELD(SENS_SAR_READER1_CTRL_REG, SENS_SAR1_CLK_DIV, HAL_MOTOR_CS_SAR_CLK_DIV);
+        REG_SET_FIELD(SENS_SAR_READER1_CTRL_REG, SENS_SAR1_CLK_DIV, adcClkDivNow);
     }
 
     void sarEnsureRtc()
@@ -1496,6 +1497,26 @@ float HAL_Board::motorVelocityI() { return velocityKi; }
 
 float HAL_Board::motorVelocityLpf() { return velocityFeedbackTf; }
 
+void HAL_Board::motorSetAdcClkDiv(uint8_t div)
+{
+    if (div < 1 || div > 20)
+    {
+        return;
+    }
+    HAL::FocTaskPause();
+    adcClkDivNow = div;
+    REG_SET_FIELD(SENS_SAR_READER1_CTRL_REG, SENS_SAR1_CLK_DIV, div);
+    if (motor.currentSenseReady)
+    {
+        samplerCalibrateOffsets();
+    }
+    HAL::FocTaskResume();
+    Serial.printf("adc: clk_div %u, offsets %.0f/%.0f mV\n",
+                  div,
+                  phaseOffsetMv[0],
+                  phaseOffsetMv[1]);
+}
+
 void HAL_Board::motorSetModulation(bool svpwm)
 {
     useSvPwm = svpwm;
@@ -2092,6 +2113,110 @@ void HAL_Board::motorDumpPwm()
     const uint32_t t13 = micros();
     Serial.printf("foc: setPhaseVoltage %.2fus (sincos + clarke + 3 duty writes)\n",
            static_cast<float>(t13 - t12));
+
+    sarBeginRtc();
+    const uint8_t clockDivisors[4] = {1, 2, 4, 8};
+    for (uint8_t slot = 0; slot < 4; slot++)
+    {
+        REG_SET_FIELD(SENS_SAR_READER1_CTRL_REG, SENS_SAR1_CLK_DIV, clockDivisors[slot]);
+        delayMicroseconds(20);
+
+        uint32_t spinTotal = 0;
+        volatile uint16_t sink = 0;
+        const uint32_t startUs = micros();
+        for (uint32_t index = 0; index < 2000u; index++)
+        {
+            SET_PERI_REG_BITS(SENS_SAR_MEAS1_CTRL2_REG, SENS_SAR1_EN_PAD, 1u << phaseChannels[0], SENS_SAR1_EN_PAD_S);
+            SET_PERI_REG_MASK(SENS_SAR_MEAS1_CTRL2_REG, SENS_MEAS1_START_FORCE | SENS_MEAS1_START_SAR);
+            uint32_t spins = 0;
+            while ((REG_READ(SENS_SAR_MEAS1_CTRL2_REG) & SENS_MEAS1_DONE_SAR) == 0 && spins < kAdcSpinLimit)
+            {
+                spins++;
+            }
+            sink = static_cast<uint16_t>(REG_READ(SENS_SAR_MEAS1_CTRL2_REG) & SENS_MEAS1_DATA_SAR);
+            CLEAR_PERI_REG_MASK(SENS_SAR_MEAS1_CTRL2_REG, SENS_MEAS1_START_SAR);
+            spinTotal += spins;
+        }
+        const uint32_t elapsed = micros() - startUs;
+        (void)sink;
+
+        Serial.printf("adc: clk_div=%u  %.2fus/conv  avg_spins %.0f\n",
+               clockDivisors[slot],
+               static_cast<float>(elapsed) / 2000.0f,
+               static_cast<float>(spinTotal) / 2000.0f);
+    }
+    REG_SET_FIELD(SENS_SAR_READER1_CTRL_REG, SENS_SAR1_CLK_DIV, HAL_MOTOR_CS_SAR_CLK_DIV);
+
+    {
+        const uint8_t benchChannel = phaseChannels[0];
+
+        for (uint8_t mode = 0; mode < 3; mode++)
+        {
+            if (mode == 0)
+            {
+                sarBeginRtc();
+            }
+            else if (mode == 2)
+            {
+                SET_PERI_REG_MASK(SENS_SAR_MEAS1_MUX_REG, SENS_SAR1_DIG_FORCE);
+            }
+            else
+            {
+                CLEAR_PERI_REG_MASK(SENS_SAR_MEAS1_MUX_REG, SENS_SAR1_DIG_FORCE);
+            }
+            delayMicroseconds(200);
+
+            uint32_t sum = 0;
+            uint32_t good = 0;
+            const uint32_t benchStart = micros();
+            for (uint32_t index = 0; index < 500u; index++)
+            {
+                int raw = 0;
+                if (mode == 0)
+                {
+                    const uint16_t rtc = sarConvert(benchChannel);
+                    raw = (rtc == kAdcTimeout) ? -1 : static_cast<int>(rtc);
+                }
+                else
+                {
+                    raw = adc1_get_raw(static_cast<adc1_channel_t>(benchChannel));
+                }
+                if (raw >= 0)
+                {
+                    sum += static_cast<uint32_t>(raw);
+                    good++;
+                }
+            }
+            const uint32_t benchElapsed = micros() - benchStart;
+
+            Serial.printf("adc path %u (%s): %.2fus/conv  avg raw %lu  ok %lu/500\n",
+                   mode,
+                   mode == 0 ? "rtc direct" : (mode == 1 ? "adc1_get_raw rtc" : "adc1_get_raw digital"),
+                   static_cast<float>(benchElapsed) / 500.0f,
+                   static_cast<unsigned long>(good > 0 ? sum / good : 0),
+                   static_cast<unsigned long>(good));
+        }
+
+        SET_PERI_REG_MASK(SENS_SAR_MEAS1_MUX_REG, SENS_SAR1_DIG_FORCE);
+        (void)adc1_get_raw(static_cast<adc1_channel_t>(benchChannel));
+        delayMicroseconds(200);
+        const uint32_t dumpOffsets[12] = {0x00, 0x04, 0x08, 0x0C, 0x10, 0x14, 0x18, 0x1C, 0x20, 0x28, 0x64, 0x70};
+        for (uint8_t slot = 0; slot < 12; slot++)
+        {
+            const uint32_t value = REG_READ(DR_REG_APB_SARADC_BASE + dumpOffsets[slot]);
+            Serial.printf("saradc[0x%02lX] = 0x%08lX\n",
+                   static_cast<unsigned long>(dumpOffsets[slot]),
+                   static_cast<unsigned long>(value));
+        }
+        Serial.printf("sens meas1_mux=0x%08lX reader1_ctrl=0x%08lX\n",
+               static_cast<unsigned long>(REG_READ(SENS_SAR_MEAS1_MUX_REG)),
+               static_cast<unsigned long>(REG_READ(SENS_SAR_READER1_CTRL_REG)));
+
+        CLEAR_PERI_REG_MASK(SENS_SAR_MEAS1_MUX_REG, SENS_SAR1_DIG_FORCE);
+        sarBeginRtc();
+        (void)benchChannel;
+    }
+
     HAL::FocTaskResume();
 }
 

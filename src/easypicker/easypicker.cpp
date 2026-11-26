@@ -434,6 +434,9 @@ namespace
                 HAL::MotorResetController();
                 out.print("tune: reset ok\n");
                 break;
+            case ']':
+                HAL::MotorSetAdcClkDiv(static_cast<uint8_t>(value < 1.0f ? 1.0f : value));
+                break;
             case ':':
                 HAL::MotorCalibrateFastPwm();
                 HAL::MotorSetFastPwm(value != 0.0f);

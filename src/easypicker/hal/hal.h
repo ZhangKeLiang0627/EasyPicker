@@ -292,6 +292,8 @@ public:
     static void MotorSetAnglePid(float p) { Get()->motorSetAnglePid(p); }
     static void MotorSetHoldTuning(float bandDeg, float stiffness, float damping) { Get()->motorSetHoldTuning(bandDeg, stiffness, damping); }
     virtual void motorSetHoldTuning(float, float, float) {}
+    static void MotorSetAdcClkDiv(uint8_t div) { Get()->motorSetAdcClkDiv(div); }
+    virtual void motorSetAdcClkDiv(uint8_t) {}
     static void MotorSetModulation(bool svpwm) { Get()->motorSetModulation(svpwm); }
     virtual void motorSetModulation(bool) {}
     static void MotorSetFastPwm(bool enabled) { Get()->motorSetFastPwm(enabled); }

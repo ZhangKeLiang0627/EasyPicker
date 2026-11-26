@@ -62,6 +62,35 @@ So a higher carrier buys a faster loop but costs voltage headroom, and both are 
 the same slow converter. Measured at the shipped 3.0 V limit and light load, duty stays near
 0.52, so 15 kHz still leaves a 33 µs window — that is the chosen operating point.
 
+### ADC throughput, measured
+
+The sampler drives the RTC controller directly. Measured cost per 12-bit conversion:
+
+| SAR clock divider | per conversion | busy-wait polls |
+| --- | --- | --- |
+| 1 | 7.0 µs | 11 |
+| 2 | 8.2 µs | 14 |
+| 4 | 10.5 µs | 20 |
+| 8 | 15.2 µs | 32 |
+
+Extrapolating to divider 0 leaves a ~5.9 µs floor, so the cost is dominated by the RTC
+domain round trip rather than the SAR itself. Divider 1 is the shipped setting: it is both
+faster and, contrary to an earlier assumption, no noisier (idle offset repeats to 1 LSB).
+
+The IDF-facing APIs are far worse, which rules them out for this use:
+
+| Path | per conversion |
+| --- | --- |
+| RTC controller, driven directly | 7.0 µs |
+| `adc1_get_raw`, RTC mode | 25.6 µs |
+| `adc1_get_raw`, digital-controller mode | 25.5 µs |
+
+Both `adc1_get_raw` paths cost the same 25.5 µs, so the overhead is in the driver (arbiter
+locking, calibration), not in either controller. Exploiting the faster APB digital
+controller therefore needs `adc_continuous` with DMA, which is an ESP-IDF 5.x API —
+Arduino-ESP32 3.0.x wraps IDF 4.4 and does not ship `esp_adc`. Switching to IDF 4.4 would
+change nothing; reaching ~2 µs conversions needs IDF 5.x.
+
 ### Why not skip the window sync
 
 A common shortcut is to call `adc1_get_raw()` anywhere in the loop and average many reads.
@@ -128,9 +157,12 @@ Serial output reports IMU, encoder, power, CAN and motor state on independent sc
 
 Known limits, measured rather than assumed:
 
-- **Below ~1 rev/s** the speed swings on a ~15 Hz cycle that does not scale with speed, so it
-  is control-loop self-excitation rather than cogging. At 1 rev/s the measured speed runs
-  between 300 and 1400 deg/s.
+- **Below ~1 rev/s** the speed swings on a ~15 Hz cycle and occasionally reverses. At
+  0.5 rev/s the speed deviation is 80-130 deg/s against a 180 deg/s target, with 0-3 % of
+  samples moving backwards. Tuning the velocity window between 3.8 and 30 ms does not
+  remove it, and neither does gain shaping, so the remaining suspects are cogging plus
+  stiction feeding the loop — a cogging feedforward or an observer-based velocity estimate
+  is the next thing to try, not more PID work.
 - **The FOC task reaches ~7.6 kHz on a 15 kHz carrier**, not the full rate: remaining cost is
   the 18 µs ADC conversion plus task jitter (`cycle` peaks at 548 µs when the Arduino loop
   task on core 1 gets scheduled). A 20 kHz carrier pushes the update rate to 9.9 kHz but

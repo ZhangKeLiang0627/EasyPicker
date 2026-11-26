@@ -60,6 +60,7 @@ public:
     void motorSetAnglePid(float p) override;
     void motorSetHoldTuning(float bandDeg, float stiffness, float damping) override;
     void motorSetModulation(bool svpwm) override;
+    void motorSetAdcClkDiv(uint8_t div) override;
     void motorSetFastPwm(bool enabled) override;
     void motorCalibrateFastPwm() override;
     float motorAngleP() override;
