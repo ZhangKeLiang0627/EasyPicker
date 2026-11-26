@@ -502,13 +502,30 @@ namespace
                 printf("angle vel limit=%.2f rad/s\n", value);
                 break;
             case 'l':
-                motor.voltage_limit = value;
-                printf("ulim=%.2fV\n", value);
-                break;
+                {
+                    // Assigning the member alone does nothing: the library caches the
+                    // limit inside PID_current_q/d at init(), and only
+                    // updateVoltageLimit() pushes a new value down to them. The driver
+                    // clamps phase voltages against its own copy, so it has to move too.
+                    const float cap = (value > 0.0f && value <= driver.voltage_power_supply)
+                                          ? value
+                                          : motor.voltage_limit;
+                    motor.updateVoltageLimit(cap);
+                    driver.voltage_limit = cap;
+                    printf("ulim=%.2fV -> iq PID limit %.2fV, driver limit %.2fV\n",
+                           motor.voltage_limit, motor.PID_current_q.limit, driver.voltage_limit);
+                    break;
+                }
             case 'j':
-                motor.current_limit = value;
-                printf("ilim=%.2fA\n", value);
-                break;
+                {
+                    // Same story: PID_velocity.limit is what actually bounds the torque
+                    // request under foc_current, and only updateCurrentLimit() refreshes it.
+                    const float cap = (value >= 0.0f && value <= 5.0f) ? value : motor.current_limit;
+                    motor.updateCurrentLimit(cap);
+                    printf("ilim=%.2fA -> velocity PID limit %.2fA\n",
+                           motor.current_limit, motor.PID_velocity.limit);
+                    break;
+                }
             case 'z':
                 motor.LPF_velocity.Tf = value;
                 printf("vel lpf=%.4f\n", value);
