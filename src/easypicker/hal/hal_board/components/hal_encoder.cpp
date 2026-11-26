@@ -74,12 +74,82 @@ namespace
         bool hasAngle() const { return hasValidAngle; }
         uint32_t rejects() const { return jumpRejects; }
 
+        float getVelocity() override
+        {
+            const uint32_t nowUs = micros();
+
+            if (!hasValidAngle)
+            {
+                return velocityEstimate;
+            }
+
+            if (velTickUs == 0)
+            {
+                velTickUs = nowUs;
+                velAnglePrev = lastAngle;
+                return velocityEstimate;
+            }
+
+            const uint32_t elapsedUs = nowUs - velTickUs;
+            if (elapsedUs < 300u)
+            {
+                return velocityEstimate;
+            }
+            velTickUs = nowUs;
+
+            const float dt = static_cast<float>(elapsedUs) * 1e-6f;
+
+            float step = lastAngle - velAnglePrev;
+            if (step > kTwoPi * 0.5f)
+            {
+                step -= kTwoPi;
+            }
+            else if (step < -kTwoPi * 0.5f)
+            {
+                step += kTwoPi;
+            }
+            velAnglePrev = lastAngle;
+            measuredAngle += step;
+
+            const float kp = 2.0f * HAL_ENC_PLL_DAMPING * pllBandwidth * dt;
+            const float ki = pllBandwidth * pllBandwidth * dt;
+
+            angleEstimate += velocityEstimate * dt;
+            const float error = measuredAngle - angleEstimate;
+
+            angleEstimate += kp * error;
+            velocityEstimate += ki * error;
+
+            velocityOut = velocityEstimate;
+            return velocityEstimate;
+        }
+
+        float lastVelocity() const { return velocityOut; }
+
+        void setPllBandwidth(float omega) { pllBandwidth = omega; }
+
+        float pllBandwidthUsed() const { return pllBandwidth; }
+
+        void resetVelocity()
+        {
+            velocityEstimate = 0.0f;
+            angleEstimate = measuredAngle;
+        }
+
     private:
         float lastAngle = 0.0f;
         uint32_t lastTickUs = 0;
         bool hasValidAngle = false;
         uint8_t zeroRun = 0;
         uint32_t jumpRejects = 0;
+
+        float velocityEstimate = 0.0f;
+        float velocityOut = 0.0f;
+        float angleEstimate = 0.0f;
+        float measuredAngle = 0.0f;
+        float velAnglePrev = 0.0f;
+        uint32_t velTickUs = 0;
+        float pllBandwidth = HAL_ENC_PLL_BANDWIDTH;
     };
 
     SPISettings encoderSpiSettings(HAL_ENC_SPI_HZ, MSBFIRST, SPI_MODE3);
@@ -153,6 +223,9 @@ void HAL_Board::encoderUpdate()
     encoder.magnetDetected = !encoderSensor.isNoMagneticReading();
     encoder.readCount++;
 
+    (void)encoderSensor.getVelocity();
+    encoder.velocityRevPerSec = encoderSensor.lastVelocity() / kTwoPi;
+
     const uint32_t nowUs = micros();
     if (hasPrev)
     {
@@ -201,4 +274,15 @@ void HAL_Board::encoderUpdate()
 Sensor* HAL_Board::encoderSensorPtr()
 {
     return encoderReady ? &encoderSensor : nullptr;
+}
+
+void HAL_Board::encoderSetPllBandwidth(float omega)
+{
+    encoderSensor.setPllBandwidth(omega);
+    encoder.pllBandwidth = encoderSensor.pllBandwidthUsed();
+}
+
+float HAL_Board::encoderPllBandwidth()
+{
+    return encoderSensor.pllBandwidthUsed();
 }

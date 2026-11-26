@@ -10,7 +10,7 @@
 namespace
 {
     constexpr uint32_t kImuPrintIntervalMs = 200;
-    constexpr uint32_t kEncoderPrintIntervalMs = 200;
+    uint32_t encoderPrintIntervalMs = 500;
     constexpr uint32_t kMotorPrintIntervalMs = 500;
     constexpr uint32_t kCanStatusIntervalMs = 1000;
     constexpr uint32_t kPowerPrintIntervalMs = 1000;
@@ -227,13 +227,16 @@ namespace
         }
 
         const float targetRev = motor.target / 6.2831853f;
-        printf("enc: deg=%7.2f | lib=%+6.3f meas=%+6.3f tgt=%+6.3f rev/s | magnet=%d zero=%lu\n",
+        printf("enc: deg=%7.2f | lib=%+6.3f meas=%+6.3f tgt=%+6.3f rev/s | vq=%+.3f | i=%+.2f/%+.2f/%+.2fA magnet=%d\n",
                enc.angleDeg,
                motor.velocity / 6.2831853f,
                enc.measuredRevPerSec,
                targetRev,
-               enc.magnetDetected ? 1 : 0,
-               (unsigned long)enc.zeroReadCount);
+               motor.voltageQ,
+               motor.currentA,
+               motor.currentB,
+               motor.currentC,
+               enc.magnetDetected ? 1 : 0);
     }
 
     void pollCan()
@@ -313,15 +316,47 @@ namespace
                 HAL::MotorSetVelocityLpf(value);
                 out.printf("tune: lpf=%.4f\n", value);
                 break;
+            case 'g':
+            case 'G':
+            {
+                const float clamped = value < 20.0f ? 20.0f : (value > 2000.0f ? 2000.0f : value);
+                encoderPrintIntervalMs = static_cast<uint32_t>(clamped);
+                out.printf("tune: enc_print=%lums\n", (unsigned long)encoderPrintIntervalMs);
+                break;
+            }
+            case 'b':
+            case 'B':
+                HAL::EncoderSetPllBandwidth(value);
+                out.printf("tune: pll_bw=%.1f rad/s\n", HAL::EncoderPllBandwidth());
+                break;
             case 'r':
             case 'R':
                 HAL::MotorResetController();
                 out.print("tune: reset ok\n");
                 break;
+            case 'c':
+            case 'C':
+                HAL::MotorSetTorqueCurrent(value != 0.0f);
+                out.printf("tune: foc_current=%d\n", value != 0.0f ? 1 : 0);
+                break;
+            case 'm':
+            case 'M':
+            {
+                auto& motor = HAL::GetMotorData();
+                out.printf("cur: A=%+.3f B=%+.3f C=%+.3f iq=%+.3f id=%+.3f ready=%d foc=%d\n",
+                           motor.currentA,
+                           motor.currentB,
+                           motor.currentC,
+                           motor.currentQ,
+                           motor.currentD,
+                           motor.currentSenseReady ? 1 : 0,
+                           motor.torqueCurrent ? 1 : 0);
+                break;
+            }
             case '?':
             case 'h':
             case 'H':
-                out.print("cmds: p<i> i<i> f<lpf> r<reset> v<rev/s> t<rad/s> e<0|1> q<0|1> d s ?\n");
+                out.print("cmds: p<i> i<i> f<lpf> b<pllbw> g<ms> r<reset> c<cur> m<currdiag> v<rev/s> t<rad/s> e<0|1> q<0|1> d s ?\n");
                 break;
             default:
                 out.printf("unknown: %s\n", line);
@@ -364,7 +399,9 @@ void EASYPICKER::Setup()
 void EASYPICKER::Loop()
 {
     HAL::ImuUpdate();
+#if HAL_POWER_POLL
     HAL::PowerPoll();
+#endif
     pollCan();
     pollSerialTuning();
 
@@ -378,7 +415,7 @@ void EASYPICKER::Loop()
 
     if (printEnabled)
     {
-        if (now - lastEncoderPrintMs >= kEncoderPrintIntervalMs)
+        if (now - lastEncoderPrintMs >= encoderPrintIntervalMs)
         {
             lastEncoderPrintMs = now;
             printEncoder();

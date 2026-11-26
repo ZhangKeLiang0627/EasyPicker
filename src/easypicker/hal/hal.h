@@ -100,7 +100,10 @@ struct Data
     float currentA = 0.0f;
     float currentB = 0.0f;
     float currentC = 0.0f;
+    float currentQ = 0.0f;
+    float currentD = 0.0f;
     bool currentSenseReady = false;
+    bool torqueCurrent = false;
 };
 } // namespace MOTOR
 
@@ -116,6 +119,7 @@ struct Data
     float angleDeg = 0.0f;
     float velocityRevPerSec = 0.0f;
     float measuredRevPerSec = 0.0f;
+    float pllBandwidth = 0.0f;
     uint32_t readCount = 0;
     uint32_t zeroReadCount = 0;
 };
@@ -205,6 +209,8 @@ public:
     virtual void motorSetVelocityLpf(float lpf) {}
     static void MotorResetController() { Get()->motorResetController(); }
     virtual void motorResetController() {}
+    static void MotorSetTorqueCurrent(bool enabled) { Get()->motorSetTorqueCurrent(enabled); }
+    virtual void motorSetTorqueCurrent(bool enabled) {}
     static void MotorSetEnabled(bool enabled) { Get()->motorSetEnabled(enabled); }
     virtual void motorSetEnabled(bool enabled) {}
     static float MotorVelocityP() { return Get()->motorVelocityP(); }
@@ -226,6 +232,10 @@ public:
     static ENCODER::Data& GetEncoderData() { return Get()->encoder; }
     static Sensor* EncoderSensorPtr() { return Get()->encoderSensorPtr(); }
     virtual Sensor* encoderSensorPtr() { return nullptr; }
+    static void EncoderSetPllBandwidth(float omega) { Get()->encoderSetPllBandwidth(omega); }
+    virtual void encoderSetPllBandwidth(float) {}
+    static float EncoderPllBandwidth() { return Get()->encoderPllBandwidth(); }
+    virtual float encoderPllBandwidth() { return 0.0f; }
 
 protected:
     IMU::Data imu;

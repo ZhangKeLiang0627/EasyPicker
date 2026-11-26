@@ -9,12 +9,14 @@ namespace
     BLDCMotor bldcMotor(HAL_MOTOR_POLE_PAIRS);
 
 #if HAL_MOTOR_CURRENT_SENSE
-    InlineCurrentSense phaseCurrentSense(
+    LowsideCurrentSense phaseCurrentSense(
         HAL_MOTOR_CS_MV_PER_AMP, HAL_PIN_MOTOR_SOA, HAL_PIN_MOTOR_SOB, HAL_PIN_MOTOR_SOC);
 #endif
 
     bool initialized = false;
     MOTOR::Mode activeMode = MOTOR::Mode::velocityOpenLoop;
+    bool torqueCurrentEnabled = false;
+    uint8_t currentDiagDivider = 0;
 
     bool rampComplete = false;
     uint32_t rampStartMs = 0;
@@ -137,16 +139,16 @@ bool HAL_Board::motorInit()
     phaseCurrentSense.linkDriver(&pwmDriver);
     if (phaseCurrentSense.init())
     {
-        bldcMotor.linkCurrentSense(&phaseCurrentSense);
-        bldcMotor.current_limit = HAL_MOTOR_CURRENT_LIMIT;
         motor.currentSenseReady = true;
-        printf("motor: current sense ready, %.1f mV/A, %.0f ohm termination\n",
+        printf("motor: current sense ok, %.1f mV/A, offset %.1f/%.1f/%.1f mV\n",
                HAL_MOTOR_CS_MV_PER_AMP,
-               HAL_MOTOR_CS_TERM_OHM);
+               phaseCurrentSense.offset_ia * 1000.0f,
+               phaseCurrentSense.offset_ib * 1000.0f,
+               phaseCurrentSense.offset_ic * 1000.0f);
     }
     else
     {
-        printf("motor: current sense init failed, torque mode will be unavailable\n");
+        printf("motor: current sense init FAILED\n");
     }
 #endif
 
@@ -339,11 +341,15 @@ void HAL_Board::motorUpdate()
     }
 
 #if HAL_MOTOR_CURRENT_SENSE
-    if (motor.currentSenseReady)
+    if (motor.currentSenseReady && (++currentDiagDivider >= 4))
     {
-        motor.currentA = bldcMotor.currents.a;
-        motor.currentB = bldcMotor.currents.b;
-        motor.currentC = bldcMotor.currents.c;
+        currentDiagDivider = 0;
+        const PhaseCurrent_s phases = phaseCurrentSense.getPhaseCurrents();
+        motor.currentA = phases.a;
+        motor.currentB = phases.b;
+        motor.currentC = phases.c;
+        motor.currentQ = bldcMotor.current.q;
+        motor.currentD = bldcMotor.current.d;
     }
 #endif
 }
@@ -417,3 +423,59 @@ float HAL_Board::motorVelocityP() { return bldcMotor.PID_velocity.P; }
 float HAL_Board::motorVelocityI() { return bldcMotor.PID_velocity.I; }
 
 float HAL_Board::motorVelocityLpf() { return bldcMotor.LPF_velocity.Tf; }
+
+void HAL_Board::motorSetTorqueCurrent(bool enabled)
+{
+#if HAL_MOTOR_CURRENT_SENSE
+    if (enabled && !motor.currentSenseReady)
+    {
+        printf("current: not ready, ignored\n");
+        return;
+    }
+
+    HAL::FocTaskPause();
+
+    if (enabled)
+    {
+        bldcMotor.linkCurrentSense(&phaseCurrentSense);
+        bldcMotor.torque_controller = TorqueControlType::foc_current;
+        bldcMotor.current_limit = HAL_MOTOR_CURRENT_LIMIT;
+        bldcMotor.PID_current_q.P = HAL_MOTOR_IQ_PID_P;
+        bldcMotor.PID_current_q.I = HAL_MOTOR_IQ_PID_I;
+        bldcMotor.LPF_current_q.Tf = HAL_MOTOR_IQ_LPF_TF;
+        bldcMotor.PID_current_d.P = HAL_MOTOR_IQ_PID_P;
+        bldcMotor.PID_current_d.I = HAL_MOTOR_IQ_PID_I;
+        bldcMotor.LPF_current_d.Tf = HAL_MOTOR_IQ_LPF_TF;
+        bldcMotor.PID_velocity.P = HAL_MOTOR_VEL_PID_P_CURRENT;
+        bldcMotor.PID_velocity.I = HAL_MOTOR_VEL_PID_I_CURRENT;
+        bldcMotor.LPF_velocity.Tf = HAL_MOTOR_VEL_LPF_TF_CURRENT;
+        bldcMotor.PID_velocity.limit = HAL_MOTOR_PID_LIMIT_CURRENT;
+    }
+    else
+    {
+        bldcMotor.linkCurrentSense(nullptr);
+        bldcMotor.torque_controller = TorqueControlType::voltage;
+        bldcMotor.PID_velocity.P = HAL_MOTOR_VEL_PID_P;
+        bldcMotor.PID_velocity.I = HAL_MOTOR_VEL_PID_I;
+        bldcMotor.LPF_velocity.Tf = HAL_MOTOR_VEL_LPF_TF;
+        bldcMotor.PID_velocity.limit = HAL_MOTOR_PID_LIMIT;
+    }
+
+    bldcMotor.PID_velocity.reset();
+    bldcMotor.PID_current_q.reset();
+    bldcMotor.PID_current_d.reset();
+    torqueCurrentEnabled = enabled;
+    motor.torqueCurrent = enabled;
+
+    HAL::FocTaskResume();
+
+    printf("current: foc_current %s, Ilim %.2fA, iq PID P=%.1f I=%.0f\n",
+           enabled ? "ON" : "OFF",
+           HAL_MOTOR_CURRENT_LIMIT,
+           HAL_MOTOR_IQ_PID_P,
+           HAL_MOTOR_IQ_PID_I);
+#else
+    (void)enabled;
+    printf("current: HAL_MOTOR_CURRENT_SENSE=0\n");
+#endif
+}

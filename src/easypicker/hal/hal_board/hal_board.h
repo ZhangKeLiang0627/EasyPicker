@@ -33,6 +33,7 @@ public:
     void motorSetVelocityPid(float p, float i) override;
     void motorSetVelocityLpf(float lpf) override;
     void motorResetController() override;
+    void motorSetTorqueCurrent(bool enabled) override;
     void motorSetEnabled(bool enabled) override;
     float motorVelocityP() override;
     float motorVelocityI() override;
@@ -40,6 +41,8 @@ public:
     bool encoderInit() override;
     void encoderUpdate() override;
     Sensor* encoderSensorPtr() override;
+    void encoderSetPllBandwidth(float omega) override;
+    float encoderPllBandwidth() override;
 
 private:
     void sensorInit();
