@@ -38,9 +38,19 @@ namespace
 
     constexpr int kPolePairs = 7;
     constexpr float kSupplyVoltage = 12.0f;
+    // Kept low on purpose, and not for motor protection: it is what keeps the
+    // duty cycle low enough for the low-side sampler to work.
+    //
+    // SVPWM centres the phase voltages on voltage_limit/2, so this value also sets
+    // the resting duty. At 3.0 V the bridge sits near 12.5 % and the all-low-side
+    // window is ~43 us; raising it to 12 V pushes duty to 50 % and the window down
+    // to ~25 us, which is less than the two adc_oneshot conversions take (~48 us).
+    // The sampler then reads outside the window, the d-axis loop integrates the
+    // error and rails, and the motor draws ~0.8 A of pure copper loss with no
+    // torque. Measured: id swung from -0.77 A to +0.59 A with ud pinned at the rail.
     constexpr float kVoltageLimit = 3.0f;
     constexpr float kCurrentSenseMvPerAmp = 271.2f;
-    constexpr float kCurrentLimit = 0.8f;
+    constexpr float kCurrentLimit = 0.3f;
     // Measured phase resistance 5.563 ohm, inductance 1.598 mH. The library's
     // own bandwidth formula (P = L*2pi*BW, I = R*2pi*BW) is unstable here even
     // at 20 Hz, because the low-side sampling delay dominates the phase margin.
@@ -503,17 +513,19 @@ namespace
                 break;
             case 'l':
                 {
-                    // Assigning the member alone does nothing: the library caches the
-                    // limit inside PID_current_q/d at init(), and only
-                    // updateVoltageLimit() pushes a new value down to them. The driver
-                    // clamps phase voltages against its own copy, so it has to move too.
-                    const float cap = (value > 0.0f && value <= driver.voltage_power_supply)
-                                          ? value
-                                          : motor.voltage_limit;
+                    // Caps the Uq command. Assigning the member alone does nothing:
+                    // the library caches the limit inside PID_current_q/d at init(),
+                    // and only updateVoltageLimit() pushes a new value down to them.
+                    //
+                    // Ceiling is driver.voltage_limit, not the supply. Raising this
+                    // past the driver limit narrows the low-side sampling window
+                    // until the sampler reads garbage and the d-axis rails; the
+                    // driver's own limit is what keeps that in check.
+                    const float ceiling = driver.voltage_limit;
+                    const float cap = (value > 0.0f && value <= ceiling) ? value : motor.voltage_limit;
                     motor.updateVoltageLimit(cap);
-                    driver.voltage_limit = cap;
-                    printf("ulim=%.2fV -> iq PID limit %.2fV, driver limit %.2fV\n",
-                           motor.voltage_limit, motor.PID_current_q.limit, driver.voltage_limit);
+                    printf("ulim=%.2fV (sampling-safe ceiling %.2fV) -> iq PID limit %.2fV\n",
+                           motor.voltage_limit, ceiling, motor.PID_current_q.limit);
                     break;
                 }
             case 'j':
@@ -911,6 +923,9 @@ extern "C" void app_main(void)
     motor.linkSensor(&encoder);
 
     driver.voltage_power_supply = kSupplyVoltage;
+    // Deliberately tied to the Uq cap rather than the supply: SVPWM derives its
+    // centring offset from this value, so it also governs the resting duty cycle
+    // and therefore the width of the low-side sampling window. See kVoltageLimit.
     driver.voltage_limit = kVoltageLimit;
     driver.pwm_frequency = 25000;
 #if USE_LEDC_DRIVER
