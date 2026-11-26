@@ -83,10 +83,17 @@ not the 10 kHz the task period asks for:
 
 | Stage | Cost |
 | --- | --- |
-| Encoder SPI (2 frames, 10 MHz) | 55 µs |
+| Encoder SPI (2 frames, 16 MHz) | 53 µs |
 | Low-side current sense | 104 µs |
 | Remaining FOC math | 41 µs |
 | **Total** | **~200 µs** |
+
+**The encoder SPI cost is almost all driver overhead, not transfer.** Two 16-bit frames
+plus 12 clocks of CS setup/hold is only 2.75 µs at 16 MHz, yet the call measures 53 µs.
+Going from 10 MHz to 16 MHz — the MT6816's rated maximum — saved just 2.4 µs (55.1 → 52.7),
+which confirms it: ~50 µs is `spi_device_polling_transmit()` bookkeeping (bus lock, queue,
+descriptor setup). Cutting it further means writing the SPI registers directly instead of
+going through the driver.
 
 The 104 µs is not the ADC itself. The library's low-side path waits for the *next* MCPWM
 full event before sampling, so it always pays close to one PWM period. `min 97 µs` across

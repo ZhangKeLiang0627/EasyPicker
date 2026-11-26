@@ -47,13 +47,14 @@ esp_err_t MT6816Sensor::begin()
     }
 
     spi_device_interface_config_t deviceConfig = {};
-    deviceConfig.clock_speed_hz = 10000000;
+    deviceConfig.clock_speed_hz = 16000000;
     deviceConfig.mode = 3;
     deviceConfig.spics_io_num = cs_pin;
     deviceConfig.queue_size = 1;
     deviceConfig.flags = SPI_DEVICE_NO_DUMMY;
-    // Without these the first bit after CS assertion is sampled too early and
-    // the angle MSB reads back as zero, which shows up as an instant 180 deg jump.
+    // MT6816 is rated to 16 MHz SPI. Without CS setup/hold the first bit after
+    // CS assertion is sampled too early and the angle MSB reads back as zero,
+    // which shows up as an instant 180 deg jump.
     deviceConfig.cs_ena_pretrans = 8;
     deviceConfig.cs_ena_posttrans = 4;
 
