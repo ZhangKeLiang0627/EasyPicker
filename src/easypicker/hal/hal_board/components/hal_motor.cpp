@@ -107,6 +107,8 @@ namespace
     float frictionFeedforward = HAL_MOTOR_FRICTION_FF_A;
     float velocityIntegralLimit = HAL_MOTOR_VEL_INTEGRAL_LIMIT;
     float stictionKick = HAL_MOTOR_STICTION_KICK_A;
+    float angleDeadbandRad = HAL_MOTOR_ANGLE_DEADBAND_DEG * 0.0174532925f;
+    float kickScale = 1.0f;
 
     float clampSymmetric(float value, float limit)
     {
@@ -148,13 +150,19 @@ namespace
         }
         velocityLoop.integral = integral;
 
-        if (fabsf(velocityLoop.target) > HAL_MOTOR_STICTION_SPEED &&
-            fabsf(velocityLoop.measure) < HAL_MOTOR_STICTION_SPEED * 0.5f)
+        const float targetMag = fabsf(velocityLoop.target);
+        if (targetMag > HAL_MOTOR_STICTION_SPEED)
         {
-            const float kick = velocityLoop.target > 0.0f ? stictionKick : -stictionKick;
-            if (fabsf(command) < fabsf(kick))
+            const float deficit = 1.0f - fabsf(velocityLoop.measure) / targetMag;
+            const float ramp = (deficit - 0.5f) * 2.5f;
+            if (ramp > 0.0f)
             {
-                command = kick;
+                const float bounded = ramp > 1.0f ? 1.0f : ramp;
+                const float assist = stictionKick * bounded * kickScale;
+                if (fabsf(command) < assist)
+                {
+                    command = velocityLoop.target > 0.0f ? assist : -assist;
+                }
             }
         }
 
@@ -162,7 +170,7 @@ namespace
         return velocityLoop.output;
     }
 
-    uint8_t velocityWindow = 8;
+    uint8_t velocityWindow = 3;
     bool usePllVelocity = false;
     float velocityFeedbackTf = HAL_MOTOR_VEL_LPF_TF;
     float velocityFeedbackFiltered = 0.0f;
@@ -241,11 +249,30 @@ namespace
         {
             const float error = angleLoop.target - unwrappedAngle;
             const float magnitude = fabsf(error);
-            const float profile = sqrtf(2.0f * HAL_MOTOR_ANGLE_DECEL * magnitude);
-            const float limited = profile < angleKp * magnitude ? profile : angleKp * magnitude;
-            const float capped = limited < HAL_MOTOR_ANGLE_PID_LIMIT ? limited : HAL_MOTOR_ANGLE_PID_LIMIT;
-            angleLoop.output = error >= 0.0f ? capped : -capped;
-            velocityLoop.target = angleLoop.output;
+            HAL::GetMotorData().angleTargetRad = angleLoop.target;
+            HAL::GetMotorData().angleActualRad = unwrappedAngle;
+            HAL::GetMotorData().angleErrRad = error;
+
+            if (magnitude <= angleDeadbandRad)
+            {
+                angleLoop.output = 0.0f;
+                velocityLoop.target = 0.0f;
+                velocityLoop.integral = 0.0f;
+                kickScale = 0.0f;
+                return 0.0f;
+            }
+
+            {
+                const float beyond = magnitude - angleDeadbandRad;
+                const float profile = sqrtf(2.0f * HAL_MOTOR_ANGLE_DECEL * magnitude);
+                const float limited = profile < angleKp * magnitude ? profile : angleKp * magnitude;
+                const float capped = limited < HAL_MOTOR_ANGLE_PID_LIMIT ? limited : HAL_MOTOR_ANGLE_PID_LIMIT;
+                angleLoop.output = error >= 0.0f ? capped : -capped;
+                velocityLoop.target = angleLoop.output;
+
+                const float window = angleDeadbandRad * 4.0f;
+                kickScale = beyond < window ? beyond / window : 1.0f;
+            }
         }
 
         return stepVelocityLoop(dtSeconds);
@@ -1115,6 +1142,16 @@ void HAL_Board::motorUpdate()
         velocityWindowStartMs = nowMs;
     }
 
+    static uint32_t rateCount = 0;
+    static uint32_t rateWindowMs = 0;
+    ++rateCount;
+    if (nowMs - rateWindowMs >= 1000u)
+    {
+        HAL::GetMotorData().focRateHz = rateCount;
+        rateCount = 0;
+        rateWindowMs = nowMs;
+    }
+
     if (traceActive)
     {
         if (++traceStrideCount >= traceStride)
@@ -1338,6 +1375,20 @@ float HAL_Board::motorVelocityP() { return velocityKp; }
 float HAL_Board::motorVelocityI() { return velocityKi; }
 
 float HAL_Board::motorVelocityLpf() { return velocityFeedbackTf; }
+
+void HAL_Board::motorSetHoldTuning(float bandDeg, float stiffness, float damping)
+{
+    (void)stiffness;
+    (void)damping;
+
+    if (isnan(bandDeg) || bandDeg <= 0.0f)
+    {
+        return;
+    }
+
+    angleDeadbandRad = bandDeg * 0.0174532925f;
+    Serial.printf("hold: deadband %.2f deg\n", angleDeadbandRad * 57.2958f);
+}
 
 void HAL_Board::motorSetTorqueCurrent(bool enabled)
 {

@@ -100,13 +100,16 @@ Serial output reports IMU, encoder, power, CAN and motor state on independent sc
 | Motor MP6540 open loop | done |
 | Current loop | done, tracks iq to within 1 mA |
 | Velocity loop | usable from 0.5 rev/s up, ±5 % |
-| Position loop | usable, <5 % overshoot on 30°-90° steps |
+| Position loop | holds within 2°, residual sway <4° |
 
 Known limits, measured rather than assumed:
 
-- **Below ~0.3 rev/s** the rotor sticks and slips. With a constant 0.15 A the measured speed
-  still varies between -125 and -1020 deg/s, so the roughness is mechanical stiction, not a
-  tuning error. Velocity ripple stays around 20-40 % at all speeds.
+- **Below ~1 rev/s** the speed swings on a ~15 Hz cycle that does not scale with speed, so it
+  is control-loop self-excitation rather than cogging. At 1 rev/s the measured speed runs
+  between 300 and 1400 deg/s.
+- **The FOC task only reaches ~5.4 kHz** although the carrier is 10 kHz: one iteration costs
+  about 110 µs, so roughly every second valley is skipped. This halves every loop bandwidth
+  and is the leading suspect for the low-speed sway above. `m` reports the measured rate.
 - **Above 3.8 V** phase voltage the low-side window can no longer hold both conversions.
 - Small position steps (<15°) overshoot because breaking stiction needs a torque that a
   closed loop cannot apply gradually.

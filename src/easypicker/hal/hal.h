@@ -98,8 +98,12 @@ struct Data
     uint32_t sampleMaxUs = 0;
     uint32_t sampleDeferUs = 0;
     uint32_t focUs = 0;
+    uint32_t focRateHz = 0;
     uint32_t outerUs = 0;
     float outerCmd = 0.0f;
+    float angleTargetRad = 0.0f;
+    float angleActualRad = 0.0f;
+    float angleErrRad = 0.0f;
     float outerTarget = 0.0f;
     float outerMeasure = 0.0f;
     uint32_t focMaxUs = 0;
@@ -286,6 +290,8 @@ public:
     static void MotorDumpPwm() { Get()->motorDumpPwm(); }
     virtual void motorDumpPwm() {}
     static void MotorSetAnglePid(float p) { Get()->motorSetAnglePid(p); }
+    static void MotorSetHoldTuning(float bandDeg, float stiffness, float damping) { Get()->motorSetHoldTuning(bandDeg, stiffness, damping); }
+    virtual void motorSetHoldTuning(float, float, float) {}
     virtual void motorSetAnglePid(float) {}
     static float MotorAngleP() { return Get()->motorAngleP(); }
     virtual float motorAngleP() { return 0.0f; }

@@ -58,6 +58,7 @@ public:
     void motorSetSampleDelay(float us) override;
     void motorDumpPwm() override;
     void motorSetAnglePid(float p) override;
+    void motorSetHoldTuning(float bandDeg, float stiffness, float damping) override;
     float motorAngleP() override;
     void motorSetTorque(float amps) override;
     void motorSetAngleTarget(float radians) override;

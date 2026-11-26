@@ -26,6 +26,25 @@ namespace
     bool motorEnableIssued = false;
     bool printEnabled = false;
 
+    const char* motorModeName(MOTOR::Mode mode)
+    {
+        switch (mode)
+        {
+            case MOTOR::Mode::velocityOpenLoop:
+                return "openloop";
+            case MOTOR::Mode::torqueVoltage:
+                return "torque_voltage";
+            case MOTOR::Mode::torqueCurrent:
+                return "torque_current";
+            case MOTOR::Mode::velocity:
+                return "velocity";
+            case MOTOR::Mode::angle:
+                return "angle";
+            default:
+                return "unknown";
+        }
+    }
+
     RGB::Color hueToColor(uint16_t hue)
     {
         const uint8_t sector = static_cast<uint8_t>((hue >> 8) * 6 / 256);
@@ -415,6 +434,9 @@ namespace
                 HAL::MotorResetController();
                 out.print("tune: reset ok\n");
                 break;
+            case ',':
+                HAL::MotorSetHoldTuning(value, NAN, NAN);
+                break;
             case '=':
                 HAL::MotorSetVelocityIntegralLimit(value);
                 break;
@@ -483,7 +505,8 @@ namespace
                            motor.sampleRawC,
                            (unsigned long)motor.sampleTimeouts,
                            (unsigned long)motor.glitchCount);
-                out.printf("mode: ctrl=%u torque=%u ulim=%.2f bemf=%+.3f | tgt=%.3f vq=%+.3f vd=%+.3f\n",
+                out.printf("mode: %s ctrl=%u torque=%u ulim=%.2f bemf=%+.3f | tgt=%.3f vq=%+.3f vd=%+.3f\n",
+                           motorModeName(motor.mode),
                            motor.controlMode,
                            motor.torqueMode,
                            motor.voltageLimitNow,
@@ -505,12 +528,21 @@ namespace
                            (unsigned long)motor.sampleOverrun,
                            (unsigned long)motor.sampleDiscard,
                            (unsigned long)motor.glitchCount);
+                out.printf("rate: foc %luHz, outer %luHz, trace %lu samples/s\n",
+                           (unsigned long)motor.focRateHz,
+                           (unsigned long)(motor.focRateHz / HAL_FOC_OUTER_DIVIDER),
+                           (unsigned long)(motor.focRateHz / 10));
                 out.printf("outer: %dHz move=%luus cmd=%+.3f tgt=%+.3f meas=%+.3f\n",
                            HAL_MOTOR_PWM_FREQUENCY / HAL_FOC_OUTER_DIVIDER,
                            (unsigned long)motor.outerUs,
                            motor.outerCmd,
                            motor.outerTarget,
                            motor.outerMeasure);
+                out.printf("angle: tgt=%.4f act=%.4f err=%.4f rad (%.2f deg)\n",
+                           motor.angleTargetRad,
+                           motor.angleActualRad,
+                           motor.angleErrRad,
+                           motor.angleErrRad * 57.2958f);
                 out.printf("loop: kp=%.4f ki=%.3f ff=%.3fA ilim=%.2f ulim=%.2f\n",
                            HAL::MotorVelocityP(),
                            HAL::MotorVelocityI(),
