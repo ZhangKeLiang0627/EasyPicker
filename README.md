@@ -8,6 +8,10 @@
 A single-axis BLDC picker controller on ESP32-S3: 14-bit magnetic encoder, integrated 3-phase power stage, 6-axis IMU and CAN.
 </p>
 
+<p align="center">
+<b>English</b> | <a href="README.zh-CN.md">简体中文</a>
+</p>
+
 ---
 
 ## Repository layout
