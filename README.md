@@ -133,6 +133,7 @@ latency.
 | `V` | standstill jitter, angle peak-to-peak plus iq range |
 | `Y<rev/s>` | velocity step response: t10/t90, overshoot, steady-state mean and sd |
 | `Z` | per-stage loop cost |
+| `U` | per-task CPU share, per core |
 | `K` `B<hz>` | characterise motor, library bandwidth-based current tuning |
 | `T` then `A` | 1 kHz on-chip trace, then dump |
 | `R` `W[volts]` | raw encoder words, MCPWM timer and compare registers |

@@ -872,8 +872,19 @@ namespace
                        static_cast<int>(kPinCurrentB));
                 break;
             }
+            case 'U':
+            {
+                // Per-task CPU share plus each core's idle share. This is the honest
+                // answer to "is the FOC task saturating the CPU": the loop spin-waits
+                // on both the tick deadline and the carrier event, so measuring
+                // wall-clock occupancy of the work itself would understate it.
+                char stats[1400];
+                vTaskGetRunTimeStats(stats);
+                printf("task            run(us)   cpu%%\n%s\n", stats);
+                break;
+            }
             case 'h':
-                printf("e v t x n p i k s | M=mode T=trace A=dump C=cursense r F g L W P S D h\n");
+                printf("e v t x n p i k s | M=mode T=trace A=dump C=cursense r F g L W P S D U h\n");
                 break;
             default:
                 break;
