@@ -7,6 +7,9 @@
 #include "hal/hal_board/hal_board.h"
 #include "hal/hal_board/hal_config.h"
 
+extern bool __adcAttachPin(uint8_t pin);
+extern uint16_t adcRead(uint8_t pin);
+
 namespace
 {
     constexpr uint32_t kImuPrintIntervalMs = 200;
@@ -324,6 +327,48 @@ namespace
                 out.printf("tune: enc_print=%lums\n", (unsigned long)encoderPrintIntervalMs);
                 break;
             }
+            case 'y':
+            case 'Y':
+            {
+                const uint8_t pins[3] = {HAL_PIN_MOTOR_SOA, HAL_PIN_MOTOR_SOB, HAL_PIN_MOTOR_SOC};
+                const bool attach = value != 0.0f;
+                out.printf("adc probe: attach=%d\n", attach ? 1 : 0);
+                fflush(stdout);
+                for (uint8_t i = 0; i < 3; i++)
+                {
+                    if (attach)
+                    {
+                        __adcAttachPin(pins[i]);
+                    }
+                    const uint16_t raw = adcRead(pins[i]);
+                    const uint16_t mask12 = raw & 0x0FFFu;
+                    out.printf("adc probe: pin=%u ch=%d raw=%u low12=%u | raw=%dmV low12=%dmV | official=%dmV\n",
+                               pins[i],
+                               digitalPinToAnalogChannel(pins[i]),
+                               raw,
+                               mask12,
+                               raw * 3300 / 4095,
+                               mask12 * 3300 / 4095,
+                               analogReadMilliVolts(pins[i]));
+                    fflush(stdout);
+                }
+                break;
+            }
+            case 'x':
+            case 'X':
+            {
+                const int mvA = analogReadMilliVolts(HAL_PIN_MOTOR_SOA);
+                const int mvB = analogReadMilliVolts(HAL_PIN_MOTOR_SOB);
+                const int mvC = analogReadMilliVolts(HAL_PIN_MOTOR_SOC);
+                out.printf("so: A=%dmV B=%dmV C=%dmV | I=%+.3f/%+.3f/%+.3fA\n",
+                           mvA,
+                           mvB,
+                           mvC,
+                           (mvA - HAL_MOTOR_CS_OFFSET_MV) / HAL_MOTOR_CS_MV_PER_AMP,
+                           (mvB - HAL_MOTOR_CS_OFFSET_MV) / HAL_MOTOR_CS_MV_PER_AMP,
+                           (mvC - HAL_MOTOR_CS_OFFSET_MV) / HAL_MOTOR_CS_MV_PER_AMP);
+                break;
+            }
             case 'b':
             case 'B':
                 HAL::EncoderSetPllBandwidth(value);
@@ -356,7 +401,7 @@ namespace
             case '?':
             case 'h':
             case 'H':
-                out.print("cmds: p<i> i<i> f<lpf> b<pllbw> g<ms> r<reset> c<cur> m<currdiag> v<rev/s> t<rad/s> e<0|1> q<0|1> d s ?\n");
+                out.print("cmds: p<i> i<i> f<lpf> b<pllbw> g<ms> x<so> y<probe> r<reset> c<cur> m<currdiag> v<rev/s> t<rad/s> e<0|1> q<0|1> d s ?\n");
                 break;
             default:
                 out.printf("unknown: %s\n", line);
