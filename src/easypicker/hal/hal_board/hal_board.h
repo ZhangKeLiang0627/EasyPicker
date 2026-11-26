@@ -1,7 +1,12 @@
 #pragma once
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
 #include "../hal.h"
 
 class Sensor;
+
+extern SemaphoreHandle_t gFocSyncSem;
+extern volatile uint32_t gFocIsrFrames;
 
 class HAL_Board : public HAL
 {
@@ -31,6 +36,19 @@ public:
     void motorSetMode(MOTOR::Mode mode) override;
     void motorSetTarget(float target) override;
     void motorSetVelocityPid(float p, float i) override;
+    void motorSetCurrentPid(float p, float i) override;
+    void motorHoldVoltage(float voltage) override;
+    void motorHoldDaxis(float voltage) override;
+    void motorWaitTep() override;
+    void motorSample() override;
+    void motorSampleProbe(uint16_t count) override;
+    void motorScanWindow(uint16_t cycles) override;
+    void motorSetSampleDelay(float us) override;
+    void motorDumpPwm() override;
+    void motorSetAnglePid(float p) override;
+    float motorAngleP() override;
+    void motorSetTorque(float amps) override;
+    void motorSetAngleTarget(float radians) override;
     void motorSetVelocityLpf(float lpf) override;
     void motorResetController() override;
     void motorSetTorqueCurrent(bool enabled) override;

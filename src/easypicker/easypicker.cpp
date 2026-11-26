@@ -6,10 +6,6 @@
 #include "hal/hal.h"
 #include "hal/hal_board/hal_board.h"
 #include "hal/hal_board/hal_config.h"
-#include <soc/sens_reg.h>
-
-extern bool __adcAttachPin(uint8_t pin);
-extern uint16_t adcRead(uint8_t pin);
 
 namespace
 {
@@ -209,15 +205,31 @@ namespace
             return;
         }
 
-        printf("motor: enabled=%d tgt=%.2f | vq=%+.2f | win avg=%+.3f min=%+.3f max=%+.3f n=%u | cyc=%luus\n",
+        const float velRipple = fabsf(motor.windowAvg) > 0.05f
+                                    ? (motor.windowMax - motor.windowMin) / fabsf(motor.windowAvg) * 100.0f
+                                    : 0.0f;
+        const float iqRipple = fabsf(motor.currentAvg) > 0.01f
+                                   ? (motor.currentMax - motor.currentMin) / fabsf(motor.currentAvg) * 100.0f
+                                   : 0.0f;
+
+        printf("motor: en=%d tgt=%.2f | vel avg=%+.3f min=%+.3f max=%+.3f rip=%.0f%% | foc=%.0fHz cyc=%luus\n",
                motor.enabled ? 1 : 0,
                motor.target,
-               motor.voltageQ,
                motor.windowAvg,
                motor.windowMin,
                motor.windowMax,
-               motor.windowSamples,
+               velRipple,
+               motor.focHz,
                (unsigned long)motor.cycleMaxUs);
+        printf("motor: iq avg=%+.3f min=%+.3f max=%+.3f rip=%.0f%% | uq avg=%+.3f min=%+.3f max=%+.3f | n=%u\n",
+               motor.currentAvg,
+               motor.currentMin,
+               motor.currentMax,
+               iqRipple,
+               motor.voltageAvg,
+               motor.voltageMin,
+               motor.voltageMax,
+               motor.windowSamples);
     }
 
     void printEncoder()
@@ -284,6 +296,41 @@ namespace
                 HAL::MotorSetTarget(value);
                 out.printf("tune: target=%.3f rad/s\n", value);
                 break;
+            case 'x':
+            case 'X':
+                HAL::MotorSetAngleTarget(value * 0.0174532925f);
+                break;
+            case 'n':
+            case 'N':
+                HAL::MotorSetTorque(value);
+                break;
+            case 'k':
+            case 'K':
+                HAL::MotorSetAnglePid(value);
+                out.printf("tune: P_angle=%.3f\n", HAL::MotorAngleP());
+                break;
+            case 'y':
+            case 'Y':
+            {
+                const uint16_t points = value < 1.0f ? 12 : static_cast<uint16_t>(value);
+                HAL::MotorSampleProbe(points);
+                break;
+            }
+            case 'z':
+            case 'Z':
+                HAL::MotorDumpPwm();
+                break;
+            case 'o':
+            case 'O':
+            {
+                const uint16_t cycles = value < 1.0f ? 0 : static_cast<uint16_t>(value);
+                HAL::MotorScanWindow(cycles);
+                break;
+            }
+            case 'a':
+            case 'A':
+                HAL::MotorSetSampleDelay(value);
+                break;
             case 'd':
             case 'D':
                 out.printf("tune: P=%.4f I=%.4f lpf=%.4f\n",
@@ -328,133 +375,26 @@ namespace
                 out.printf("tune: enc_print=%lums\n", (unsigned long)encoderPrintIntervalMs);
                 break;
             }
-            case 'k':
-            case 'K':
-            {
-                const uint8_t pins[3] = {HAL_PIN_MOTOR_SOA, HAL_PIN_MOTOR_SOB, HAL_PIN_MOTOR_SOC};
-                const uint8_t chans[3] = {0, 1, 8};
-                uint32_t timeouts = 0;
-                uint16_t lowVal[3] = {4095, 4095, 4095};
-                uint16_t highVal[3] = {0, 0, 0};
-                uint32_t sum[3] = {0, 0, 0};
-                const uint16_t rounds = 2000;
-                for (uint16_t round = 0; round < rounds; round++)
-                {
-                    for (uint8_t i = 0; i < 3; i++)
-                    {
-                        CLEAR_PERI_REG_MASK(SENS_SAR_MEAS1_CTRL2_REG, SENS_MEAS1_START_SAR_M);
-                        SET_PERI_REG_BITS(SENS_SAR_MEAS1_CTRL2_REG, SENS_SAR1_EN_PAD, (1u << chans[i]), SENS_SAR1_EN_PAD_S);
-                        SET_PERI_REG_MASK(SENS_SAR_MEAS1_CTRL2_REG, SENS_MEAS1_START_SAR_M);
-                        uint32_t guard = 0;
-                        while ((GET_PERI_REG_MASK(SENS_SAR_MEAS1_CTRL2_REG, SENS_MEAS1_DONE_SAR) == 0) && guard < 20000u)
-                        {
-                            guard++;
-                        }
-                        if (guard >= 20000u)
-                        {
-                            timeouts++;
-                            continue;
-                        }
-                        const uint16_t raw = READ_PERI_REG(SENS_SAR_MEAS1_CTRL2_REG) & 0x0FFFu;
-                        sum[i] += raw;
-                        if (raw < lowVal[i]) lowVal[i] = raw;
-                        if (raw > highVal[i]) highVal[i] = raw;
-                    }
-                }
-                CLEAR_PERI_REG_MASK(SENS_SAR_MEAS1_CTRL2_REG, SENS_MEAS1_START_SAR_M);
-                out.printf("adc stress: rounds=%u timeouts=%lu\n", rounds, (unsigned long)timeouts);
-                for (uint8_t i = 0; i < 3; i++)
-                {
-                    out.printf("adc stress: SO%c ch=%u avg=%u min=%u max=%u %.0fmV~%.0fmV\n",
-                               'A' + i,
-                               chans[i],
-                               (unsigned)(sum[i] / rounds),
-                               lowVal[i],
-                               highVal[i],
-                               lowVal[i] * 3300 / 4095,
-                               highVal[i] * 3300 / 4095);
-                }
-                fflush(stdout);
+            case 'u':
+            case 'U':
+                HAL::MotorHoldVoltage(value);
+                out.printf("tune: hold uq=%.3fV\n", value);
                 break;
-            }
             case 'w':
             case 'W':
-            {
-                out.print("adc bit sweep (EN_PAD bit -> raw/mV):\n");
-                for (uint8_t pin = 1; pin <= 10; pin++)
-                {
-                    __adcAttachPin(pin);
-                }
-                out.printf("official: p1=%dmV p2=%dmV p9=%dmV p8=%dmV p10=%dmV\n",
-                           analogReadMilliVolts(1),
-                           analogReadMilliVolts(2),
-                           analogReadMilliVolts(9),
-                           analogReadMilliVolts(8),
-                           analogReadMilliVolts(10));
-                fflush(stdout);
-                for (uint8_t bit = 0; bit < 12; bit++)
-                {
-                    CLEAR_PERI_REG_MASK(SENS_SAR_MEAS1_CTRL2_REG, SENS_MEAS1_START_SAR_M);
-                    SET_PERI_REG_BITS(SENS_SAR_MEAS1_CTRL2_REG, SENS_SAR1_EN_PAD, (1u << bit), SENS_SAR1_EN_PAD_S);
-                    SET_PERI_REG_MASK(SENS_SAR_MEAS1_CTRL2_REG, SENS_MEAS1_START_SAR_M);
-                    uint32_t guard = 0;
-                    while ((GET_PERI_REG_MASK(SENS_SAR_MEAS1_CTRL2_REG, SENS_MEAS1_DONE_SAR) == 0) && guard < 20000u)
-                    {
-                        guard++;
-                    }
-                    const uint16_t raw = READ_PERI_REG(SENS_SAR_MEAS1_CTRL2_REG) & 0x0FFFu;
-                    out.printf("bit=%-2u raw=%4u %4umV%s\n",
-                               bit,
-                               raw,
-                               raw * 3300 / 4095,
-                               guard >= 20000u ? "  TIMEOUT" : "");
-                    fflush(stdout);
-                }
-                CLEAR_PERI_REG_MASK(SENS_SAR_MEAS1_CTRL2_REG, SENS_MEAS1_START_SAR_M);
+                HAL::MotorHoldDaxis(value);
+                out.printf("tune: hold ud=%.3fV\n", value);
                 break;
-            }
-            case 'y':
-            case 'Y':
-            {
-                const uint8_t pins[3] = {HAL_PIN_MOTOR_SOA, HAL_PIN_MOTOR_SOB, HAL_PIN_MOTOR_SOC};
-                const bool attach = value != 0.0f;
-                out.printf("adc probe: attach=%d\n", attach ? 1 : 0);
-                fflush(stdout);
-                for (uint8_t i = 0; i < 3; i++)
-                {
-                    if (attach)
-                    {
-                        __adcAttachPin(pins[i]);
-                    }
-                    const uint16_t raw = adcRead(pins[i]);
-                    const uint16_t mask12 = raw & 0x0FFFu;
-                    out.printf("adc probe: pin=%u ch=%d raw=%u low12=%u | raw=%dmV low12=%dmV | official=%dmV\n",
-                               pins[i],
-                               digitalPinToAnalogChannel(pins[i]),
-                               raw,
-                               mask12,
-                               raw * 3300 / 4095,
-                               mask12 * 3300 / 4095,
-                               analogReadMilliVolts(pins[i]));
-                    fflush(stdout);
-                }
+            case 'j':
+            case 'J':
+                HAL::MotorSetCurrentPid(value, NAN);
+                out.printf("tune: current P=%.2f\n", value);
                 break;
-            }
-            case 'x':
-            case 'X':
-            {
-                const int mvA = analogReadMilliVolts(HAL_PIN_MOTOR_SOA);
-                const int mvB = analogReadMilliVolts(HAL_PIN_MOTOR_SOB);
-                const int mvC = analogReadMilliVolts(HAL_PIN_MOTOR_SOC);
-                out.printf("so: A=%dmV B=%dmV C=%dmV | I=%+.3f/%+.3f/%+.3fA\n",
-                           mvA,
-                           mvB,
-                           mvC,
-                           (mvA - HAL_MOTOR_CS_OFFSET_MV) / HAL_MOTOR_CS_MV_PER_AMP,
-                           (mvB - HAL_MOTOR_CS_OFFSET_MV) / HAL_MOTOR_CS_MV_PER_AMP,
-                           (mvC - HAL_MOTOR_CS_OFFSET_MV) / HAL_MOTOR_CS_MV_PER_AMP);
+            case 'l':
+            case 'L':
+                HAL::MotorSetCurrentPid(NAN, value);
+                out.printf("tune: current I=%.1f\n", value);
                 break;
-            }
             case 'b':
             case 'B':
                 HAL::EncoderSetPllBandwidth(value);
@@ -474,20 +414,47 @@ namespace
             case 'M':
             {
                 auto& motor = HAL::GetMotorData();
-                out.printf("cur: A=%+.3f B=%+.3f C=%+.3f iq=%+.3f id=%+.3f ready=%d foc=%d\n",
+                out.printf("cur: A=%+.3f B=%+.3f C=%+.3f iq=%+.3f id=%+.3f ready=%d foc=%d raw=%u/%u/%u to=%lu glitch=%lu\n",
                            motor.currentA,
                            motor.currentB,
                            motor.currentC,
                            motor.currentQ,
                            motor.currentD,
                            motor.currentSenseReady ? 1 : 0,
-                           motor.torqueCurrent ? 1 : 0);
+                           motor.torqueCurrent ? 1 : 0,
+                           motor.sampleRawA,
+                           motor.sampleRawB,
+                           motor.sampleRawC,
+                           (unsigned long)motor.sampleTimeouts,
+                           (unsigned long)motor.glitchCount);
+                out.printf("mode: ctrl=%u torque=%u ulim=%.2f bemf=%+.3f | tgt=%.3f vq=%+.3f vd=%+.3f\n",
+                           motor.controlMode,
+                           motor.torqueMode,
+                           motor.voltageLimitNow,
+                           motor.voltageBemf,
+                           motor.target,
+                           motor.voltageQ,
+                           motor.voltageD);
+                out.printf("tim: cycle=%lu/%luus sample=%lu/%luus dly=%luus foc=%lu/%luus enc=%lu | tep spin=%lu/%lu miss=%lu ovr=%lu\n",
+                           (unsigned long)motor.cycleUs,
+                           (unsigned long)motor.cycleMaxUs,
+                           (unsigned long)motor.sampleUs,
+                           (unsigned long)motor.sampleMaxUs,
+                           (unsigned long)motor.sampleDeferUs,
+                           (unsigned long)motor.focUs,
+                           (unsigned long)motor.focMaxUs,
+                           (unsigned long)motor.encUs,
+                           (unsigned long)motor.tepSpins,
+                           (unsigned long)motor.tepSpinsMax,
+                           (unsigned long)motor.tepMiss,
+                           (unsigned long)motor.sampleOverrun);
                 break;
             }
             case '?':
             case 'h':
             case 'H':
-                out.print("cmds: p<i> i<i> f<lpf> b<pllbw> g<ms> x<so> y<probe> z<sweep> w<bits> k<stress> r<reset> c<cur> m<currdiag> v<rev/s> t<rad/s> e<0|1> q<0|1> d s ?\n");
+                out.print("cmds: p<i> i<i> f<lpf> v<rev/s> t<rad/s> x<ddeg> n<amps> k<p_ang> e<0|1>\n");
+                out.print("      j<ip> l<ii> u<uq> w<ud> b<pllbw> g<ms> y<pts> z<pwm> o<scan> a<delayus> r<reset> c<cur> m d s q<0|1> ?\n");
                 break;
             default:
                 out.printf("unknown: %s\n", line);

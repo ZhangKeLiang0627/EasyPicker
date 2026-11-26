@@ -1,7 +1,11 @@
 #include "hal_board.h"
 #include <Arduino.h>
 #include <cstdio>
+#include <soc/sens_reg.h>
 #include "hal_config.h"
+
+SemaphoreHandle_t gFocSyncSem = nullptr;
+volatile uint32_t gFocIsrFrames = 0;
 
 namespace
 {
@@ -12,6 +16,35 @@ namespace
 
     void focTaskEntry(void*)
     {
+#if HAL_FOC_TEP_POLL
+        for (;;)
+        {
+            HAL::MotorWaitTep();
+            if (HAL::IsFocPaused())
+            {
+                vTaskDelay(pdMS_TO_TICKS(2));
+                continue;
+            }
+            HAL::MotorSample();
+            HAL::MotorUpdate();
+            const uint32_t encStartUs = micros();
+            HAL::EncoderUpdate();
+            HAL::GetMotorData().encUs = micros() - encStartUs;
+        }
+#elif HAL_FOC_SYNC_ISR
+        for (;;)
+        {
+            if (xSemaphoreTake(gFocSyncSem, portMAX_DELAY) != pdTRUE)
+            {
+                continue;
+            }
+            if (!HAL::IsFocPaused())
+            {
+                HAL::MotorUpdate();
+                HAL::EncoderUpdate();
+            }
+        }
+#else
         TickType_t lastWake = xTaskGetTickCount();
         for (;;)
         {
@@ -22,6 +55,7 @@ namespace
             }
             vTaskDelayUntil(&lastWake, pdMS_TO_TICKS(HAL_FOC_TASK_INTERVAL_MS));
         }
+#endif
     }
 #endif
 } // namespace
@@ -52,6 +86,13 @@ void HAL_Board::boardIdInit()
 
 void HAL_Board::init()
 {
+#if HAL_FOC_SYNC_ISR
+    if (gFocSyncSem == nullptr)
+    {
+        gFocSyncSem = xSemaphoreCreateCounting(1, 0);
+    }
+#endif
+
     Serial.begin(115200);
     delay(200);
 
@@ -86,6 +127,10 @@ void HAL_Board::init()
            power.temperatureC);
 
 #if HAL_FOC_TASK
+#if HAL_FOC_TEP_POLL
+    disableCore1WDT();
+#endif
+
     xTaskCreatePinnedToCore(focTaskEntry,
                             "foc",
                             HAL_FOC_TASK_STACK,
@@ -93,10 +138,26 @@ void HAL_Board::init()
                             HAL_FOC_TASK_PRIORITY,
                             &focTaskHandle,
                             HAL_FOC_TASK_CORE);
+#if HAL_FOC_TEP_POLL
+    printf("foc task: core %d, prio %d, tep poll %dHz pwm / %d = %dHz\n",
+           HAL_FOC_TASK_CORE,
+           HAL_FOC_TASK_PRIORITY,
+           HAL_MOTOR_PWM_FREQUENCY,
+           HAL_FOC_TEP_DIVIDER,
+           HAL_MOTOR_PWM_FREQUENCY / HAL_FOC_TEP_DIVIDER);
+#elif HAL_FOC_SYNC_ISR
+    printf("foc task: core %d, prio %d, isr sync %dHz pwm / %d = %dHz\n",
+           HAL_FOC_TASK_CORE,
+           HAL_FOC_TASK_PRIORITY,
+           HAL_MOTOR_PWM_FREQUENCY,
+           HAL_FOC_TEP_DIVIDER,
+           HAL_MOTOR_PWM_FREQUENCY / HAL_FOC_TEP_DIVIDER);
+#else
     printf("foc task: core %d, priority %d, %dms interval\n",
            HAL_FOC_TASK_CORE,
            HAL_FOC_TASK_PRIORITY,
            HAL_FOC_TASK_INTERVAL_MS);
+#endif
 #endif
 }
 

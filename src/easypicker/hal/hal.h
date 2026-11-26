@@ -76,6 +76,7 @@ enum class Mode
 {
     velocityOpenLoop = 0,
     torqueVoltage,
+    torqueCurrent,
     velocity,
     angle,
 };
@@ -93,17 +94,45 @@ struct Data
     float voltageD = 0.0f;
     uint32_t cycleUs = 0;
     uint32_t cycleMaxUs = 0;
+    uint32_t sampleUs = 0;
+    uint32_t sampleMaxUs = 0;
+    uint32_t sampleDeferUs = 0;
+    uint32_t focUs = 0;
+    uint32_t focMaxUs = 0;
+    uint32_t loopUs = 0;
+    uint32_t moveUs = 0;
+    uint32_t encUs = 0;
+    uint32_t tepSpins = 0;
+    uint32_t tepSpinsMax = 0;
+    uint32_t tepMiss = 0;
+    uint32_t glitchCount = 0;
+    uint32_t sampleOverrun = 0;
+    float focHz = 0.0f;
     float windowAvg = 0.0f;
     float windowMin = 0.0f;
     float windowMax = 0.0f;
     uint16_t windowSamples = 0;
+    float currentAvg = 0.0f;
+    float currentMin = 0.0f;
+    float currentMax = 0.0f;
+    float voltageAvg = 0.0f;
+    float voltageMin = 0.0f;
+    float voltageMax = 0.0f;
     float currentA = 0.0f;
     float currentB = 0.0f;
     float currentC = 0.0f;
     float currentQ = 0.0f;
     float currentD = 0.0f;
+    uint16_t sampleRawA = 0;
+    uint16_t sampleRawB = 0;
+    uint16_t sampleRawC = 0;
+    uint32_t sampleTimeouts = 0;
     bool currentSenseReady = false;
     bool torqueCurrent = false;
+    uint8_t controlMode = 0;
+    uint8_t torqueMode = 0;
+    float voltageBemf = 0.0f;
+    float voltageLimitNow = 0.0f;
 };
 } // namespace MOTOR
 
@@ -204,7 +233,33 @@ public:
     static void MotorSetTarget(float target) { Get()->motorSetTarget(target); }
     virtual void motorSetTarget(float target) {}
     static void MotorSetVelocityPid(float p, float i) { Get()->motorSetVelocityPid(p, i); }
+    static void MotorSetCurrentPid(float p, float i) { Get()->motorSetCurrentPid(p, i); }
+    static void MotorHoldVoltage(float voltage) { Get()->motorHoldVoltage(voltage); }
     virtual void motorSetVelocityPid(float p, float i) {}
+    virtual void motorSetCurrentPid(float, float) {}
+    virtual void motorHoldVoltage(float) {}
+    static void MotorHoldDaxis(float voltage) { Get()->motorHoldDaxis(voltage); }
+    virtual void motorHoldDaxis(float) {}
+    static void MotorWaitTep() { Get()->motorWaitTep(); }
+    virtual void motorWaitTep() {}
+    static void MotorSample() { Get()->motorSample(); }
+    virtual void motorSample() {}
+    static void MotorSampleProbe(uint16_t count) { Get()->motorSampleProbe(count); }
+    virtual void motorSampleProbe(uint16_t) {}
+    static void MotorScanWindow(uint16_t cycles) { Get()->motorScanWindow(cycles); }
+    virtual void motorScanWindow(uint16_t) {}
+    static void MotorSetSampleDelay(float us) { Get()->motorSetSampleDelay(us); }
+    virtual void motorSetSampleDelay(float) {}
+    static void MotorDumpPwm() { Get()->motorDumpPwm(); }
+    virtual void motorDumpPwm() {}
+    static void MotorSetAnglePid(float p) { Get()->motorSetAnglePid(p); }
+    virtual void motorSetAnglePid(float) {}
+    static float MotorAngleP() { return Get()->motorAngleP(); }
+    virtual float motorAngleP() { return 0.0f; }
+    static void MotorSetTorque(float amps) { Get()->motorSetTorque(amps); }
+    virtual void motorSetTorque(float) {}
+    static void MotorSetAngleTarget(float radians) { Get()->motorSetAngleTarget(radians); }
+    virtual void motorSetAngleTarget(float) {}
     static void MotorSetVelocityLpf(float lpf) { Get()->motorSetVelocityLpf(lpf); }
     virtual void motorSetVelocityLpf(float lpf) {}
     static void MotorResetController() { Get()->motorResetController(); }

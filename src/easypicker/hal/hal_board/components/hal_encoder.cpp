@@ -13,17 +13,22 @@ namespace
     class RobustMT6816 : public Sensor, public MT6816
     {
     public:
-        RobustMT6816(int cs, SPISettings settings) : MT6816(settings, cs) {}
+        RobustMT6816(int cs, SPISettings settings) : MT6816(settings, cs), csPin(cs), spiSettings(settings) {}
 
         void begin(SPIClass* spi)
         {
             MT6816::init(spi);
+            SPI.beginTransaction(spiSettings);
             Sensor::init();
         }
 
         float getSensorAngle() override
         {
-            const uint16_t raw = readRawAngle();
+            if ((readPhase++ & 1u) == 0u)
+            {
+                cachedRaw = readAngleRaw();
+            }
+            const uint16_t raw = cachedRaw;
             const uint32_t nowUs = micros();
 
             if (raw == 0)
@@ -72,6 +77,7 @@ namespace
 
         float lastValidAngle() const { return lastAngle; }
         bool hasAngle() const { return hasValidAngle; }
+        bool noMagnet() const { return noMagFlag; }
         uint32_t rejects() const { return jumpRejects; }
 
         float getVelocity() override
@@ -137,6 +143,40 @@ namespace
         }
 
     private:
+        uint16_t readAngleRaw()
+        {
+            digitalWrite(csPin, LOW);
+            const uint16_t high = SPI.transfer16(MT6816_READ_REG_03);
+            digitalWrite(csPin, HIGH);
+            digitalWrite(csPin, LOW);
+            const uint16_t low = SPI.transfer16(MT6816_READ_REG_04);
+            digitalWrite(csPin, HIGH);
+
+            const uint16_t angleData = static_cast<uint16_t>((high << 8) | low);
+            noMagFlag = (angleData & MT6816_NO_MAGNET_WARNING_BIT) == MT6816_NO_MAGNET_WARNING_BIT;
+
+            if (!parityOk(angleData))
+            {
+                return 0;
+            }
+            return static_cast<uint16_t>(angleData >> 2);
+        }
+
+        static bool parityOk(uint16_t data)
+        {
+            data ^= data >> 8;
+            data ^= data >> 4;
+            data ^= data >> 2;
+            data ^= data >> 1;
+            return (~data) & 1;
+        }
+
+        int csPin;
+        SPISettings spiSettings;
+        bool noMagFlag = false;
+        uint8_t readPhase = 0;
+        uint16_t cachedRaw = 0;
+
         float lastAngle = 0.0f;
         uint32_t lastTickUs = 0;
         bool hasValidAngle = false;
@@ -220,7 +260,7 @@ void HAL_Board::encoderUpdate()
     const uint16_t raw = static_cast<uint16_t>(encoderSensor.lastValidAngle() / kTwoPi * HAL_ENC_RAW_MAX);
     encoder.rawAngle = raw >= HAL_ENC_RAW_MAX ? 0 : raw;
     encoder.angleDeg = encoderSensor.lastValidAngle() * 360.0f / kTwoPi;
-    encoder.magnetDetected = !encoderSensor.isNoMagneticReading();
+    encoder.magnetDetected = !encoderSensor.noMagnet();
     encoder.readCount++;
 
     (void)encoderSensor.getVelocity();
@@ -266,7 +306,10 @@ void HAL_Board::encoderUpdate()
     {
         windowFilled++;
     }
-    encoder.rawSpread = windowSpread();
+    if ((encoder.readCount & 0x0Fu) == 0u)
+    {
+        encoder.rawSpread = windowSpread();
+    }
 
     encoder.communicationOk = encoderSensor.hasAngle();
 }
