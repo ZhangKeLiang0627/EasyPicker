@@ -11,6 +11,7 @@
 #include "driver/gpio.h"
 #include "esp_rom_sys.h"
 #include "soc/mcpwm_reg.h"
+#include "esp_adc/adc_oneshot.h"
 
 #include "esp_simplefoc.h"
 
@@ -40,8 +41,20 @@ namespace
     constexpr float kVoltageLimit = 3.0f;
     constexpr float kCurrentSenseMvPerAmp = 271.2f;
     constexpr float kCurrentLimit = 0.8f;
-    constexpr float kCurrentPidP = 0.2f;
-    constexpr float kCurrentPidI = 20.0f;
+    // Measured phase resistance 5.563 ohm, inductance 1.598 mH. The library's
+    // own bandwidth formula (P = L*2pi*BW, I = R*2pi*BW) is unstable here even
+    // at 20 Hz, because the low-side sampling delay dominates the phase margin.
+    // These values were found by a stability grid instead: 0.2/20 is stable but
+    // slow (torque rise 32 ms), 0.5/100 is unstable, 2.0/100 is the sweet spot.
+    constexpr float kCurrentPidP = 2.0f;
+    constexpr float kCurrentPidI = 100.0f;
+    constexpr float kVelocityPidP = 0.25f;
+    constexpr float kVelocityPidI = 1.0f;
+    constexpr float kVelocityLpf = 0.03f;
+    constexpr float kAnglePidP = 8.0f;
+    // 30 rad/s lets a 30 deg step overshoot by 1.3 deg; 10 rad/s brings it to
+    // 0.2 deg while keeping the step time reasonable.
+    constexpr float kAngleVelocityLimit = 10.0f;
 
     constexpr uint32_t kFocPeriodUs = 100;
 #ifndef USE_LEDC_DRIVER
@@ -558,6 +571,234 @@ namespace
                 printf("trace end\n");
                 break;
             }
+            case 'K':
+            {
+                // Measure R and L, then hand the numbers to the library's
+                // bandwidth-based current controller design.
+                loopPaused = true;
+                vTaskDelay(pdMS_TO_TICKS(10));
+                motor.enable();
+                const int result = motor.characteriseMotor(kVoltageLimit);
+                printf("charact: result %d | R=%.3f ohm L=%.6f H | loopFOC %luus (%.0fHz)\n",
+                       result,
+                       motor.phase_resistance,
+                       motor.phase_inductance,
+                       static_cast<unsigned long>(motor.loopfoc_time_us),
+                       motor.loopfoc_time_us > 0 ? 1e6f / motor.loopfoc_time_us : 0.0f);
+                loopPaused = false;
+                break;
+            }
+            case 'B':
+            {
+                const float bw = (value > 0.0f) ? value : 300.0f;
+                const int result = motor.tuneCurrentController(bw);
+                printf("tune: bw=%.0fHz result %d -> iqP %.4f iqI %.1f | loopFOC %luus\n",
+                       bw, result, motor.PID_current_q.P, motor.PID_current_q.I,
+                       static_cast<unsigned long>(motor.loopfoc_time_us));
+                break;
+            }
+            case 'Y':
+            {
+                // Velocity step response. Pauses the main loop and drives the step
+                // here so every sample is taken by the real control path.
+                loopPaused = true;
+                vTaskDelay(pdMS_TO_TICKS(10));
+                motor.enable();
+                motor.controller = MotionControlType::velocity;
+
+                targetValue = 0.0f;
+                for (int i = 0; i < 400; i++)
+                {
+                    motor.loopFOC();
+                    motor.move(0.0f);
+                    esp_rom_delay_us(60);
+                }
+
+                const float stepRad = (value > 0.0f ? value : 1.0f) * 6.2831853f;
+                const uint16_t maxN = kTraceMax;
+                uint16_t n = 0;
+                int32_t startUs = esp_timer_get_time();
+                for (uint16_t i = 0; i < maxN; i++)
+                {
+                    motor.loopFOC();
+                    motor.move(stepRad);
+                    traceBuf[i].velocityMilli = static_cast<int16_t>(clampF(motor.shaft_velocity * 1000.0f, -32000.0f, 32000.0f));
+                    traceBuf[i].currentMilli = static_cast<int16_t>(clampF(motor.current.q * 1000.0f, -32000.0f, 32000.0f));
+                    n++;
+                    esp_rom_delay_us(60);
+                }
+                const int32_t elapsedUs = esp_timer_get_time() - startUs;
+                loopPaused = false;
+
+                const float dtMs = static_cast<float>(elapsedUs) / 1000.0f / static_cast<float>(n);
+                float peak = -1e9f;
+                float t10 = -1.0f;
+                float t90 = -1.0f;
+                float tSettle = -1.0f;
+                for (uint16_t i = 0; i < n; i++)
+                {
+                    const float v = traceBuf[i].velocityMilli / 1000.0f;
+                    if (v > peak) peak = v;
+                    if (t10 < 0.0f && v >= 0.1f * stepRad) t10 = i * dtMs;
+                    if (t90 < 0.0f && v >= 0.9f * stepRad) t90 = i * dtMs;
+                }
+                for (uint16_t i = n; i > 0; i--)
+                {
+                    const float v = traceBuf[i - 1].velocityMilli / 1000.0f;
+                    if (fabsf(v - stepRad) > 0.05f * stepRad)
+                    {
+                        tSettle = i * dtMs;
+                        break;
+                    }
+                }
+                float sumTail = 0.0f;
+                float sumSqTail = 0.0f;
+                const uint16_t tailStart = static_cast<uint16_t>(n * 6 / 10);
+                const uint16_t tailCount = n - tailStart;
+                for (uint16_t i = tailStart; i < n; i++)
+                {
+                    const float v = traceBuf[i].velocityMilli / 1000.0f;
+                    sumTail += v;
+                    sumSqTail += v * v;
+                }
+                const float meanTail = tailCount > 0 ? sumTail / tailCount : 0.0f;
+                const float varTail = tailCount > 0 ? (sumSqTail / tailCount) - (meanTail * meanTail) : 0.0f;
+                const float sdTail = varTail > 0.0f ? sqrtf(varTail) : 0.0f;
+
+                printf("vstep: %.2frad/s dt%.2fms | t10 %.0fms t90 %.0fms | peak %+.1f%% | ss mean %.2f sd %.2f (%.0f%%)\n",
+                       stepRad, dtMs, t10, t90,
+                       (peak / stepRad - 1.0f) * 100.0f,
+                       meanTail, sdTail,
+                       meanTail != 0.0f ? fabsf(sdTail / meanTail) * 100.0f : 0.0f);
+                (void)tSettle;
+
+                printf("vstep: ilim=%.2f ulim=%.2f pidlim=%.2f | first samples (ms:vel:iq)\n",
+                       motor.current_limit, motor.voltage_limit, motor.PID_velocity.limit);
+                for (uint16_t i = 0; i < 40 && i < n; i++)
+                {
+                    printf("  %5.1f %6.2f %+6.3f\n",
+                           i * dtMs,
+                           traceBuf[i].velocityMilli / 1000.0f,
+                           traceBuf[i].currentMilli / 1000.0f);
+                }
+                break;
+            }
+            case 'Z':
+            {
+                // Cost breakdown. The low-side path waits for a fresh MCPWM full
+                // event, so it dominates when the loop cannot keep up.
+                loopPaused = true;
+                vTaskDelay(pdMS_TO_TICKS(10));
+                motor.enable();
+
+                const uint32_t timerCfg1 = REG_READ(MCPWM_TIMER0_CFG1_REG(0));
+                const uint32_t prescale = timerCfg1 & 0xFFu;
+                const uint32_t periodTicks = (timerCfg1 >> 8) & 0xFFFFu;
+                const float pwmHz = 80000000.0f / (2.0f * static_cast<float>(prescale + 1) * static_cast<float>(periodTicks + 1));
+
+                // Separate ADC cost from the sync wait: time raw oneshot reads.
+                {
+                    adc_oneshot_unit_handle_t unit = nullptr;
+                    adc_oneshot_unit_init_cfg_t unitCfg = {};
+                    unitCfg.unit_id = ADC_UNIT_1;
+                    if (adc_oneshot_new_unit(&unitCfg, &unit) == ESP_OK)
+                    {
+                        adc_oneshot_chan_cfg_t chanCfg = {};
+                        chanCfg.atten = ADC_ATTEN_DB_12;
+                        chanCfg.bitwidth = ADC_BITWIDTH_DEFAULT;
+                        if (adc_oneshot_config_channel(unit, ADC_CHANNEL_0, &chanCfg) == ESP_OK &&
+                            adc_oneshot_config_channel(unit, ADC_CHANNEL_1, &chanCfg) == ESP_OK)
+                        {
+                            int v = 0;
+                            const uint32_t a0 = esp_timer_get_time();
+                            for (int i = 0; i < 500; i++)
+                            {
+                                adc_oneshot_read(unit, ADC_CHANNEL_0, &v);
+                                adc_oneshot_read(unit, ADC_CHANNEL_1, &v);
+                            }
+                            const float twoChUs = static_cast<float>(esp_timer_get_time() - a0) / 500.0f;
+                            printf("adc: two-channel oneshot read %.1fus (no PWM sync)\n", twoChUs);
+                        }
+                        adc_oneshot_del_unit(unit);
+                    }
+                }
+
+                // Measure the real carrier by counting direction flips.
+                const uint32_t statusReg = MCPWM_TIMER0_STATUS_REG(0);
+                uint32_t flips = 0;
+                uint32_t prevDir = (REG_READ(statusReg) & MCPWM_TIMER0_DIRECTION) ? 1u : 0u;
+                const int64_t flipStart = esp_timer_get_time();
+                while (esp_timer_get_time() - flipStart < 2000)
+                {
+                    const uint32_t dir = (REG_READ(statusReg) & MCPWM_TIMER0_DIRECTION) ? 1u : 0u;
+                    if (dir != prevDir)
+                    {
+                        flips++;
+                        prevDir = dir;
+                    }
+                }
+                const float spanUs = static_cast<float>(esp_timer_get_time() - flipStart);
+                const float toggleHz = flips * 1000000.0f / spanUs;
+
+                PhaseCurrent_s sink;
+                uint32_t csMinUs = 0xFFFFFFFFu;
+                uint32_t csMaxUs = 0;
+                uint32_t csSumUs = 0;
+                for (int i = 0; i < 500; i++)
+                {
+                    const uint32_t s0 = esp_timer_get_time();
+                    sink = currentSense.getPhaseCurrents();
+                    const uint32_t dt = esp_timer_get_time() - s0;
+                    csSumUs += dt;
+                    if (dt < csMinUs) csMinUs = dt;
+                    if (dt > csMaxUs) csMaxUs = dt;
+                }
+                const float csUs = static_cast<float>(csSumUs) / 500.0f;
+                uint32_t t0 = 0;
+                uint32_t t1 = 0;
+
+                t0 = esp_timer_get_time();
+                for (int i = 0; i < 500; i++)
+                {
+                    encoder.getSensorAngle();
+                }
+                t1 = esp_timer_get_time();
+                const float encUs = static_cast<float>(t1 - t0) / 500.0f;
+
+                t0 = esp_timer_get_time();
+                for (int i = 0; i < 500; i++)
+                {
+                    motor.loopFOC();
+                }
+                t1 = esp_timer_get_time();
+                const float focUs = static_cast<float>(t1 - t0) / 500.0f;
+
+                t0 = esp_timer_get_time();
+                for (int i = 0; i < 500; i++)
+                {
+                    motor.move(static_cast<float>(targetValue));
+                }
+                t1 = esp_timer_get_time();
+                const float moveUs = static_cast<float>(t1 - t0) / 500.0f;
+
+                loopPaused = false;
+                printf("pwm: req %.0fHz | reg decode %.0fHz | flips %.0f toggles/s -> carrier %.0fHz\n",
+                       static_cast<float>(driver.pwm_frequency),
+                       pwmHz,
+                       toggleHz,
+                       toggleHz * 0.5f);
+                printf("cost: sensor %.1fus | currentSense avg %.1fus min %lu max %lu | loopFOC %.1fus | move %.1fus\n",
+                       encUs, csUs,
+                       static_cast<unsigned long>(csMinUs),
+                       static_cast<unsigned long>(csMaxUs),
+                       focUs, moveUs);
+                printf("cost: loopFOC minus( sensor + currentSense ) = %.1fus | budget %luus\n",
+                       focUs - encUs - csUs, static_cast<unsigned long>(kFocPeriodUs));
+                printf("cost: ia=%.3f ib=%.3f ic=%.3f | measured loop %luHz\n",
+                       sink.a, sink.b, sink.c,
+                       static_cast<unsigned long>(focRateHz));
+                break;
+            }
             case 'V':
             {
                 // Standstill jitter metric. Runs the full loop (current + outer)
@@ -699,15 +940,17 @@ extern "C" void app_main(void)
     motor.PID_current_d.P = kCurrentPidP;
     motor.PID_current_d.I = kCurrentPidI;
     motor.velocity_limit = 30.0f;
-    motor.PID_velocity.P = 0.5f;
-    motor.PID_velocity.I = 2.0f;
+    motor.PID_velocity.P = kVelocityPidP;
+    motor.PID_velocity.I = kVelocityPidI;
     motor.PID_velocity.D = 0.0f;
     motor.PID_velocity.output_ramp = 1000.0f;
-    motor.LPF_velocity.Tf = 0.01f;
-    motor.P_angle.P = 8.0f;
-    motor.P_angle.limit = 10.0f;
+    motor.LPF_velocity.Tf = kVelocityLpf;
+    motor.P_angle.P = kAnglePidP;
 
     motor.init();
+    // init() calls updateVelocityLimit(), which copies velocity_limit into
+    // P_angle.limit, so the angle limit has to be applied afterwards.
+    motor.P_angle.limit = kAngleVelocityLimit;
     const int alignResult = motor.initFOC();
     ESP_LOGI(kTag, "initFOC -> %d, zero_elec=%.4f rad, dir=%d",
              alignResult,

@@ -62,6 +62,10 @@ Same idea as the Arduino build but far smaller:
 | `c<0\|1>` | switch between voltage and current torque control |
 | `M` | **motion mode, torque mode, all loop gains, live iq/id/uq/ud** |
 | `V` | standstill jitter: angle peak-to-peak plus iq/uq range |
+| `Y<rev/s>` | velocity step response: t10/t90, peak overshoot, steady-state mean and sd |
+| `Z` | per-stage loop cost, PWM carrier, ADC timing |
+| `K` | characterise motor (measures R and L) |
+| `B<hz>` | library bandwidth-based current tuning (needs a fresh `loopfoc_time_us`) |
 | `T` then `A` | 1 kHz on-chip trace capture, then dump |
 | `s` | state line |
 | `r` | encoder counters and loop rate |
@@ -71,6 +75,60 @@ Same idea as the Arduino build but far smaller:
 | `S<volts>` | open-loop rotating field, reports encoder travel |
 | `D<volts>` | static phase-A probe |
 | `L` | driver state, nSLEEP and nFAULT levels |
+
+## Where the loop time goes
+
+`Z` reports the cost breakdown. With current sensing enabled the loop runs at ~4 kHz,
+not the 10 kHz the task period asks for:
+
+| Stage | Cost |
+| --- | --- |
+| Encoder SPI (2 frames, 10 MHz) | 55 µs |
+| Low-side current sense | 104 µs |
+| Remaining FOC math | 41 µs |
+| **Total** | **~200 µs** |
+
+The 104 µs is not the ADC itself. The library's low-side path waits for the *next* MCPWM
+full event before sampling, so it always pays close to one PWM period. `min 97 µs` across
+500 reads confirms it is a wait, not a timeout (the timeout is 200 µs and only shows up in
+the max).
+
+**`driver.pwm_frequency` is ignored.** The component computes `period_ticks` from the
+compile-time macro `_PWM_FREQUENCY`, so setting the member has no effect; the carrier stays
+at its 20 kHz default (≈10 kHz actual). Raising it needs a component patch, and it trades
+directly against the low-side window: at duty 0.6 a 20 kHz carrier leaves only ~20 µs for a
+two-channel conversion.
+
+The practical consequence: the current loop cannot be tuned for both quiet standstill and
+fast torque. See below.
+
+## Gains: two working points
+
+The library's own bandwidth formula (`P = L*2π*BW`, `I = R*2π*BW`) is **unstable here even
+at 20 Hz** — measured 52° of standstill jitter — because the sampling delay eats the phase
+margin. Measured motor parameters, from `motor.characteriseMotor()`: **R = 5.563 Ω,
+L = 1.598 mH**.
+
+A stability grid (angle peak-to-peak at standstill, 3 repeats each) found the real limits:
+
+| | I=20 | I=100 | I=300 | I=700 |
+| --- | --- | --- | --- | --- |
+| P=0.2 | 0.00-0.22° | 102° | 94° | 52° |
+| P=0.5 | 3.2° | **56° unstable** | 88° | 51° |
+| P=1.0 | 6.8° | 0.18-0.35° | 78° | 45° |
+| P=2.0 | 0.44° | **0.57-0.70°** | 5.9° | 38° |
+| P=3.0 | 0.64° | 0.48° | 1.4-15.6° | 32° |
+
+Two usable points, and the choice is a real trade-off:
+
+| | Quiet hold (0.2 / 20) | Fast response (2.0 / 100, shipped) |
+| --- | --- | --- |
+| Standstill angle p-p | **0.04°** | 0.35-0.75° |
+| Velocity step t90 | 32 ms | **14 ms** |
+| Velocity step overshoot | +80 % | +73 % |
+| Steady-state ripple | 8-10 % | **2-5 %** |
+
+`q` and `u` switch between them at runtime.
 
 ## Gains that actually work
 
@@ -91,11 +149,10 @@ while holding position:
 
 | Check | Result |
 | --- | --- |
-| Standstill, velocity mode | 0.18° p-p, iq within ±12 mA |
-| Standstill, position hold | 0.04-0.22° p-p |
-| Position steps ±30°, +90° | error ≤ 0.8° |
-| Velocity 0.3 / 1.0 rev/s | mean error 0.2 %, ripple 7-9 % |
-| Reverse motion or stalls while running | none observed in 1 kHz traces |
+| Standstill, position hold | 0.35-0.75° p-p, iq within ±45 mA |
+| Velocity step 1 rev/s | t90 14 ms, +73 % overshoot |
+| Velocity 0.3 / 1.0 / 2.0 rev/s | ripple 5 / 4 / 2 %, zero reverse, zero stalls |
+| Position steps ±30°, +90°, +5° | error ≤ 1.4° |
 
 `V` exists because a serial log cannot show this: the jitter is a few degrees at tens of
 Hz, and polling `s` at ~16 Hz both aliases it and misses the spikes. `V` runs the real

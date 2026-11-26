@@ -47,15 +47,15 @@ esp_err_t MT6816Sensor::begin()
     }
 
     spi_device_interface_config_t deviceConfig = {};
-    deviceConfig.clock_speed_hz = 4000000;
+    deviceConfig.clock_speed_hz = 10000000;
     deviceConfig.mode = 3;
     deviceConfig.spics_io_num = cs_pin;
     deviceConfig.queue_size = 1;
     deviceConfig.flags = SPI_DEVICE_NO_DUMMY;
     // Without these the first bit after CS assertion is sampled too early and
     // the angle MSB reads back as zero, which shows up as an instant 180 deg jump.
-    deviceConfig.cs_ena_pretrans = 16;
-    deviceConfig.cs_ena_posttrans = 16;
+    deviceConfig.cs_ena_pretrans = 8;
+    deviceConfig.cs_ena_posttrans = 4;
 
     err = spi_bus_add_device(SPI2_HOST, &deviceConfig, &device);
     if (err != ESP_OK)
