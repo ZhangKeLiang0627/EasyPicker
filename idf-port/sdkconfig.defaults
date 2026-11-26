@@ -10,7 +10,10 @@ CONFIG_SPIRAM=y
 CONFIG_SPIRAM_MODE_OCT=y
 CONFIG_SPIRAM_SPEED_80M=y
 
-# Console on UART0 (GPIO43/44), 115200
+# Console on the native USB Serial/JTAG port, the same port used for flashing.
+# UART0 is still available through the DAPLink bridge but that COM port is often
+# taken by other tools on this machine, so keeping one port for both jobs is
+# simpler and never conflicts.
 CONFIG_ESP_CONSOLE_UART_DEFAULT=y
 CONFIG_ESP_CONSOLE_UART_BAUDRATE=115200
 

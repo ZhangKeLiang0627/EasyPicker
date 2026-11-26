@@ -56,6 +56,13 @@ Same idea as the Arduino build but far smaller:
 | `x<deg>` | position step, relative |
 | `n<volts>` | torque target (voltage mode) |
 | `p<> i<> k<>` | velocity P, velocity I, position P |
+| `q<> u<>` | current loop P, current loop I |
+| `o<> z<>` | current LPF, velocity LPF |
+| `a<> l<> j<> w<>` | position velocity limit, voltage limit, current limit, velocity ramp |
+| `c<0\|1>` | switch between voltage and current torque control |
+| `M` | **motion mode, torque mode, all loop gains, live iq/id/uq/ud** |
+| `V` | standstill jitter: angle peak-to-peak plus iq/uq range |
+| `T` then `A` | 1 kHz on-chip trace capture, then dump |
 | `s` | state line |
 | `r` | encoder counters and loop rate |
 | `I` | re-run `initFOC` |
@@ -64,6 +71,35 @@ Same idea as the Arduino build but far smaller:
 | `S<volts>` | open-loop rotating field, reports encoder travel |
 | `D<volts>` | static phase-A probe |
 | `L` | driver state, nSLEEP and nFAULT levels |
+
+## Gains that actually work
+
+The library defaults for the current loop (**P = 3, I = 300**) are far too aggressive
+for this motor. Combined with the low-side sampling delay they form a limit cycle that
+is invisible on the serial log but clearly felt by hand. Measured angle peak-to-peak
+while holding position:
+
+| iq P | iq I | angle p-p | iq swing |
+| --- | --- | --- | --- |
+| 3.0 | 300 | 1.54° | ±150 mA |
+| 1.0 | 100 | 2.40° | ±210 mA |
+| 0.5 | 50 | 1.14° | ±80 mA |
+| **0.2** | **20** | **0.044°** | **±5 mA** |
+| 0.1 | 10 | 0.022° | ±5 mA |
+
+`0.2 / 20` is shipped. With it:
+
+| Check | Result |
+| --- | --- |
+| Standstill, velocity mode | 0.18° p-p, iq within ±12 mA |
+| Standstill, position hold | 0.04-0.22° p-p |
+| Position steps ±30°, +90° | error ≤ 0.8° |
+| Velocity 0.3 / 1.0 rev/s | mean error 0.2 %, ripple 7-9 % |
+| Reverse motion or stalls while running | none observed in 1 kHz traces |
+
+`V` exists because a serial log cannot show this: the jitter is a few degrees at tens of
+Hz, and polling `s` at ~16 Hz both aliases it and misses the spikes. `V` runs the real
+loop and reports peak-to-peak from raw samples.
 
 ## Notes that cost time to find
 
