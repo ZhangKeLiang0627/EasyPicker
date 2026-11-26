@@ -435,19 +435,25 @@ namespace
                            motor.target,
                            motor.voltageQ,
                            motor.voltageD);
-                out.printf("tim: cycle=%lu/%luus sample=%lu/%luus dly=%luus foc=%lu/%luus enc=%lu | tep spin=%lu/%lu miss=%lu ovr=%lu\n",
+                out.printf("tim: cycle=%lu/%luus sample=%lu/%luus foc=%lu/%luus enc=%lu | sync spin=%lu/%lu miss=%lu ovr=%lu late=%lu rej=%lu\n",
                            (unsigned long)motor.cycleUs,
                            (unsigned long)motor.cycleMaxUs,
                            (unsigned long)motor.sampleUs,
                            (unsigned long)motor.sampleMaxUs,
-                           (unsigned long)motor.sampleDeferUs,
                            (unsigned long)motor.focUs,
                            (unsigned long)motor.focMaxUs,
                            (unsigned long)motor.encUs,
                            (unsigned long)motor.tepSpins,
                            (unsigned long)motor.tepSpinsMax,
                            (unsigned long)motor.tepMiss,
-                           (unsigned long)motor.sampleOverrun);
+                           (unsigned long)motor.sampleOverrun,
+                           (unsigned long)motor.sampleLate,
+                           (unsigned long)motor.glitchCount);
+                out.printf("win: duty=%.2f window=%.1fus aim=%.1f start=%lu\n",
+                           motor.dutyMax,
+                           motor.sampleWindowUs,
+                           motor.sampleOffsetUs,
+                           (unsigned long)motor.sampleDeferUs);
                 break;
             }
             case '?':

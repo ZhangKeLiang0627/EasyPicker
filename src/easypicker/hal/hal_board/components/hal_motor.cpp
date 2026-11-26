@@ -14,7 +14,38 @@
 
 namespace
 {
-    BLDCDriver3PWM pwmDriver(HAL_PIN_MOTOR_PWMA, HAL_PIN_MOTOR_PWMB, HAL_PIN_MOTOR_PWMC);
+    class FastBLDCDriver3PWM : public BLDCDriver3PWM
+    {
+    public:
+        FastBLDCDriver3PWM(int pinA, int pinB, int pinC) : BLDCDriver3PWM(pinA, pinB, pinC) {}
+
+        void setPwm(float Ua, float Ub, float Uc) override
+        {
+            Ua = _constrain(Ua, 0.0f, voltage_limit);
+            Ub = _constrain(Ub, 0.0f, voltage_limit);
+            Uc = _constrain(Uc, 0.0f, voltage_limit);
+
+            dc_a = _constrain(Ua / voltage_power_supply, 0.0f, 1.0f);
+            dc_b = _constrain(Ub / voltage_power_supply, 0.0f, 1.0f);
+            dc_c = _constrain(Uc / voltage_power_supply, 0.0f, 1.0f);
+
+            if (compareFullScale == 0)
+            {
+                BLDCDriver3PWM::setPwm(Ua, Ub, Uc);
+                return;
+            }
+
+            const float scale = static_cast<float>(compareFullScale);
+            REG_WRITE(MCPWM_GEN0_TSTMP_A_REG(mcpwmUnit), static_cast<uint32_t>(dc_a * scale + 0.5f));
+            REG_WRITE(MCPWM_GEN1_TSTMP_A_REG(mcpwmUnit), static_cast<uint32_t>(dc_b * scale + 0.5f));
+            REG_WRITE(MCPWM_GEN2_TSTMP_A_REG(mcpwmUnit), static_cast<uint32_t>(dc_c * scale + 0.5f));
+        }
+
+        uint32_t compareFullScale = 0;
+        int mcpwmUnit = 0;
+    };
+
+    FastBLDCDriver3PWM pwmDriver(HAL_PIN_MOTOR_PWMA, HAL_PIN_MOTOR_PWMB, HAL_PIN_MOTOR_PWMC);
     BLDCMotor bldcMotor(HAL_MOTOR_POLE_PAIRS);
 
 #if HAL_MOTOR_CURRENT_SENSE
@@ -35,20 +66,19 @@ namespace
 
     uint8_t phaseChannels[kPhaseCount] = {0, 0};
     volatile uint16_t phaseRaw[kPhaseCount] = {0, 0};
-    uint16_t phaseRawLast[kPhaseCount] = {0, 0};
-    uint32_t glitchCount = 0;
-    uint32_t sampleOverrunUs = 0;
     volatile uint32_t samplerTimeouts = 0;
     volatile uint32_t isrSamples = 0;
     volatile bool samplerFault = false;
-    volatile bool tepFlag = false;
     float phaseOffsetMv[kPhaseCount] = {0.0f, 0.0f};
     mcpwm_dev_t* samplerDev = nullptr;
     bool samplerReady = false;
     uint32_t isrDividerCount = 0;
     uint32_t pollDividerCount = 0;
     int samplerUnitIndex = 0;
-    uint32_t tepWaitCount = 0;
+    uint32_t syncWaitCount = 0;
+    uint32_t rangeRejects = 0;
+    uint32_t windowOverruns = 0;
+    uint32_t lateStarts = 0;
 
 #if HAL_MOTOR_CURRENT_SENSE
     uint16_t probeRaw[HAL_MOTOR_PROBE_MAX] = {0};
@@ -56,19 +86,57 @@ namespace
 #endif
 
     uint32_t sampleDelayUs = HAL_MOTOR_CS_SAMPLE_DELAY_US;
-    volatile uint32_t tepMarkUs = 0;
+    volatile uint32_t valleyMarkUs = 0;
     bool sarDirect = false;
+
+    constexpr float kCarrierPeriodUs = 1000000.0f / static_cast<float>(HAL_MOTOR_PWM_FREQUENCY);
+
+    float phaseMaxDuty()
+    {
+        float maxDuty = pwmDriver.dc_a;
+        if (pwmDriver.dc_b > maxDuty)
+        {
+            maxDuty = pwmDriver.dc_b;
+        }
+        if (pwmDriver.dc_c > maxDuty)
+        {
+            maxDuty = pwmDriver.dc_c;
+        }
+        return maxDuty < 0.0f ? 0.0f : (maxDuty > 1.0f ? 1.0f : maxDuty);
+    }
+
+    float lowSideWindowUs(float maxDuty)
+    {
+        return (1.0f - maxDuty) * kCarrierPeriodUs;
+    }
+
+    float autoSampleOffsetUs(float maxDuty)
+    {
+        const float offset = maxDuty * kCarrierPeriodUs * 0.5f + HAL_MOTOR_CS_BLANKING_US;
+        const float limit = kCarrierPeriodUs - 1.0f;
+        return offset > limit ? limit : offset;
+    }
 
     void sarBeginRtc()
     {
         CLEAR_PERI_REG_MASK(SENS_SAR_MEAS1_MUX_REG, SENS_SAR1_DIG_FORCE);
         SET_PERI_REG_MASK(SENS_SAR_POWER_XPD_SAR_REG, SENS_SARCLK_EN);
         REG_SET_FIELD(SENS_SAR_POWER_XPD_SAR_REG, SENS_FORCE_XPD_SAR, 2);
+        REG_SET_FIELD(SENS_SAR_READER1_CTRL_REG, SENS_SAR1_CLK_DIV, HAL_MOTOR_CS_SAR_CLK_DIV);
+    }
+
+    void sarEnsureRtc()
+    {
+        if (REG_READ(SENS_SAR_MEAS1_MUX_REG) & SENS_SAR1_DIG_FORCE)
+        {
+            CLEAR_PERI_REG_MASK(SENS_SAR_MEAS1_MUX_REG, SENS_SAR1_DIG_FORCE);
+            SET_PERI_REG_MASK(SENS_SAR_POWER_XPD_SAR_REG, SENS_SARCLK_EN);
+            REG_SET_FIELD(SENS_SAR_POWER_XPD_SAR_REG, SENS_FORCE_XPD_SAR, 2);
+        }
     }
 
     uint16_t sarConvert(uint8_t channel)
     {
-        CLEAR_PERI_REG_MASK(SENS_SAR_MEAS1_MUX_REG, SENS_SAR1_DIG_FORCE);
         SET_PERI_REG_BITS(SENS_SAR_MEAS1_CTRL2_REG, SENS_SAR1_EN_PAD, 1u << channel, SENS_SAR1_EN_PAD_S);
         SET_PERI_REG_MASK(SENS_SAR_MEAS1_CTRL2_REG, SENS_MEAS1_START_FORCE | SENS_MEAS1_START_SAR);
 
@@ -91,6 +159,7 @@ namespace
     {
         if (sarDirect)
         {
+            sarEnsureRtc();
             const uint16_t raw = sarConvert(phaseChannels[index]);
             if (raw == kAdcTimeout || raw > kAdcFullScale)
             {
@@ -123,18 +192,17 @@ namespace
                 continue;
             }
 
-            const int delta = static_cast<int>(raw) - static_cast<int>(phaseRawLast[index]);
-            if (delta > HAL_MOTOR_CS_GLITCH_LSB || delta < -HAL_MOTOR_CS_GLITCH_LSB)
+            if (raw < HAL_MOTOR_CS_RAW_FLOOR || raw > HAL_MOTOR_CS_RAW_CEILING)
             {
-                glitchCount++;
+                rangeRejects++;
                 continue;
             }
 
-            phaseRawLast[index] = raw;
             phaseRaw[index] = raw;
         }
     }
 
+#if HAL_FOC_SYNC_ISR && !HAL_FOC_TEP_POLL
     void IRAM_ATTR samplerIsr(void*)
     {
         if (samplerDev == nullptr)
@@ -154,8 +222,8 @@ namespace
         }
         isrDividerCount = 0;
         gFocIsrFrames++;
-        tepFlag = true;
     }
+#endif
 
     float phaseMillivolts(uint8_t index)
     {
@@ -251,7 +319,6 @@ namespace
             }
             const uint16_t mean = static_cast<uint16_t>(sum / count);
             phaseRaw[index] = mean;
-            phaseRawLast[index] = mean;
             phaseOffsetMv[index] = static_cast<float>(mean) * kAdcReferenceMv / kAdcFullScale;
         }
     }
@@ -264,7 +331,21 @@ namespace
         samplerDev->int_ena.timer0_tep_int_ena = 0;
         samplerDev->int_clr.timer0_tep_int_clr = 1;
 
-#if HAL_FOC_SYNC_ISR
+        const float halfSupply = HAL_MOTOR_VOLTAGE_SUPPLY * 0.5f;
+        pwmDriver.setPwm(halfSupply, halfSupply, halfSupply);
+        const uint32_t compareAtHalf = REG_READ(MCPWM_GEN0_TSTMP_A_REG(samplerUnitIndex));
+        const uint32_t timerPeriod = samplerDev->timer[0].timer_cfg0.timer_period;
+        if (compareAtHalf > 0)
+        {
+            pwmDriver.mcpwmUnit = samplerUnitIndex;
+            pwmDriver.compareFullScale = compareAtHalf * 2u;
+        }
+        printf("motor: pwm compare %lu at duty 0.50, timer period %lu -> fast path scale %lu\n",
+               static_cast<unsigned long>(compareAtHalf),
+               static_cast<unsigned long>(timerPeriod),
+               static_cast<unsigned long>(pwmDriver.compareFullScale));
+
+#if HAL_FOC_SYNC_ISR && !HAL_FOC_TEP_POLL
         const esp_err_t isrResult = mcpwm_isr_register(driverParams->mcpwm_unit,
                                                        samplerIsr,
                                                        nullptr,
@@ -281,6 +362,8 @@ namespace
                    static_cast<int>(isrResult),
                    HAL_MOTOR_PWM_FREQUENCY / HAL_FOC_TEP_DIVIDER);
         }
+#else
+        printf("motor: valley poll sync %dHz, tep isr off\n", HAL_MOTOR_PWM_FREQUENCY / HAL_FOC_TEP_DIVIDER);
 #endif
         samplerReady = true;
     }
@@ -498,13 +581,16 @@ bool HAL_Board::motorInit()
         bldcMotor.linkCurrentSense(&phaseCurrentSampler);
         bldcMotor.current_limit = HAL_MOTOR_CURRENT_LIMIT;
         motor.currentSenseReady = true;
-        printf("motor: sampler ready %.1f mV/A | offset %.0f/%.0f mV | ch %u/%u | A/B + %.0f kHz sync\n",
+        printf("motor: sampler ready %.1f mV/A | offset %.0f/%.0f mV | ch %u/%u | carrier %dHz\n",
                HAL_MOTOR_CS_MV_PER_AMP,
                phaseOffsetMv[0],
                phaseOffsetMv[1],
                phaseChannels[0],
                phaseChannels[1],
-               static_cast<float>(HAL_MOTOR_PWM_FREQUENCY) / HAL_FOC_TEP_DIVIDER / 1000.0f);
+               HAL_MOTOR_PWM_FREQUENCY);
+        printf("motor: low-side window %.1fus at duty 0.5, sampling from valley + duty*T/2 + %.1fus\n",
+               lowSideWindowUs(0.5f),
+               HAL_MOTOR_CS_BLANKING_US);
 
         if (phaseOffsetMv[0] < 100.0f || phaseOffsetMv[1] < 100.0f)
         {
@@ -622,6 +708,11 @@ void HAL_Board::motorEnable()
     stallActive = false;
 #endif
     cycleMaxUs = 0;
+    windowOverruns = 0;
+    lateStarts = 0;
+    rangeRejects = 0;
+    samplerTimeouts = 0;
+    motor.sampleMaxUs = 0;
 
     motor.enabled = true;
     HAL::FocTaskResume();
@@ -805,6 +896,7 @@ void HAL_Board::motorUpdate()
         velocityCount = 0;
         velocityWindowStartMs = nowMs;
     }
+
 }
 
 void HAL_Board::motorSetMode(MOTOR::Mode mode)
@@ -1009,27 +1101,45 @@ void HAL_Board::motorSetTorqueCurrent(bool enabled)
 void HAL_Board::motorSample()
 {
 #if HAL_MOTOR_CURRENT_SENSE
-    if (!torqueCurrentEnabled)
+    if (!motor.enabled || !motor.currentSenseReady)
     {
         return;
     }
 
-    const uint32_t startUs = micros();
-    const uint32_t elapsedUs = startUs - tepMarkUs;
-    if (elapsedUs < sampleDelayUs)
+    const float maxDuty = phaseMaxDuty();
+    const float windowUs = lowSideWindowUs(maxDuty);
+    const float windowStartUs = maxDuty * kCarrierPeriodUs * 0.5f;
+    const float windowEndUs = windowStartUs + windowUs;
+    const float offsetUs = sampleDelayUs > 0 ? static_cast<float>(sampleDelayUs) : autoSampleOffsetUs(maxDuty);
+
+    const uint32_t entryUs = micros();
+    const uint32_t sinceValleyUs = entryUs - valleyMarkUs;
+    if (sinceValleyUs < static_cast<uint32_t>(offsetUs))
     {
-        delayMicroseconds(sampleDelayUs - elapsedUs);
+        delayMicroseconds(static_cast<uint32_t>(offsetUs) - sinceValleyUs);
     }
-    else
-    {
-        sampleOverrunUs++;
-    }
+
     const uint32_t adcStartUs = micros();
+    if (static_cast<float>(adcStartUs - valleyMarkUs) > windowEndUs)
+    {
+        lateStarts++;
+    }
     samplerPollAndRead();
-    motor.glitchCount = glitchCount;
-    motor.sampleOverrun = sampleOverrunUs;
-    motor.sampleDeferUs = adcStartUs - tepMarkUs;
-    motor.sampleUs = micros() - adcStartUs;
+    const uint32_t adcEndUs = micros();
+
+    if (static_cast<float>(adcEndUs - valleyMarkUs) + HAL_MOTOR_CS_WINDOW_MARGIN_US > windowEndUs)
+    {
+        windowOverruns++;
+    }
+
+    motor.dutyMax = maxDuty;
+    motor.sampleWindowUs = windowUs;
+    motor.glitchCount = rangeRejects;
+    motor.sampleOverrun = windowOverruns;
+    motor.sampleLate = lateStarts;
+    motor.sampleDeferUs = adcStartUs - valleyMarkUs;
+    motor.sampleOffsetUs = offsetUs;
+    motor.sampleUs = adcEndUs - adcStartUs;
     if (motor.sampleUs > motor.sampleMaxUs)
     {
         motor.sampleMaxUs = motor.sampleUs;
@@ -1052,7 +1162,7 @@ void HAL_Board::motorSampleProbe(uint16_t count)
 
     HAL::FocTaskPause();
     delay(5);
-    motorWaitTep();
+    motorWaitValley();
 
     const uint32_t startUs = micros();
     for (uint16_t index = 0; index < count; index++)
@@ -1062,7 +1172,7 @@ void HAL_Board::motorSampleProbe(uint16_t count)
     }
     const uint32_t spanUs = micros() - startUs;
 
-    printf("probe: %u pts / %luus, pwm period %luus, phase A raw (offset %.0f mV)\n",
+    printf("probe: %u pts / %luus, carrier %luus, phase A raw (offset %.0f mV)\n",
            count,
            static_cast<unsigned long>(spanUs),
            static_cast<unsigned long>(1000000UL / HAL_MOTOR_PWM_FREQUENCY),
@@ -1072,7 +1182,7 @@ void HAL_Board::motorSampleProbe(uint16_t count)
         printf("  t=%3uus raw=%4u%s\n",
                probeGapUs[index],
                probeRaw[index],
-               index == 0 ? "  <- tep" : "");
+               index == 0 ? "  <- valley" : "");
     }
     HAL::FocTaskResume();
 #else
@@ -1087,9 +1197,18 @@ void HAL_Board::motorSetSampleDelay(float us)
     {
         return;
     }
+
     const uint32_t limit = static_cast<uint32_t>(1000000UL / HAL_MOTOR_PWM_FREQUENCY);
     sampleDelayUs = static_cast<uint32_t>(us) > limit ? limit : static_cast<uint32_t>(us);
-    printf("tune: sample_delay=%luus of %luus period\n",
+
+    if (sampleDelayUs == 0)
+    {
+        printf("tune: sample_delay=auto (window centred by duty), carrier %luus\n",
+               static_cast<unsigned long>(limit));
+        return;
+    }
+
+    printf("tune: sample_delay=%luus of %luus carrier (manual override)\n",
            static_cast<unsigned long>(sampleDelayUs),
            static_cast<unsigned long>(limit));
 }
@@ -1114,6 +1233,7 @@ void HAL_Board::motorScanWindow(uint16_t cycles)
     const uint32_t periodUs = 1000000UL / HAL_MOTOR_PWM_FREQUENCY;
     const uint32_t stepUs = 2;
     const uint8_t rows = static_cast<uint8_t>(periodUs / stepUs);
+    const float maxDuty = phaseMaxDuty();
 
     printf("scan: ud=%.2fV expect %.3fA | valley+t sweep 0..%luus step %luu x %u\n",
            HAL_MOTOR_CS_SCAN_UD,
@@ -1121,6 +1241,13 @@ void HAL_Board::motorScanWindow(uint16_t cycles)
            static_cast<unsigned long>(periodUs),
            static_cast<unsigned long>(stepUs),
            cycles);
+    printf("scan: duty %.2f/%.2f/%.2f max %.2f -> window %.1fus, auto offset %.1fus\n",
+           pwmDriver.dc_a,
+           pwmDriver.dc_b,
+           pwmDriver.dc_c,
+           maxDuty,
+           lowSideWindowUs(maxDuty),
+           autoSampleOffsetUs(maxDuty));
 
     for (uint8_t ch = 0; ch < kPhaseCount; ch++)
     {
@@ -1136,7 +1263,7 @@ void HAL_Board::motorScanWindow(uint16_t cycles)
 
             for (uint16_t n = 0; n < cycles; n++)
             {
-                motorWaitTep();
+                motorWaitValley();
                 if (delayUs != 0)
                 {
                     delayMicroseconds(delayUs);
@@ -1353,10 +1480,25 @@ void HAL_Board::motorDumpPwm()
     }
     const uint32_t t9 = micros();
     printf("foc: move %.2fus each\n", static_cast<float>(t9 - t8) / 200.0f);
+
+    const uint32_t t10 = micros();
+    for (uint32_t index = 0; index < 1000u; index++)
+    {
+        pwmDriver.setPwm(0.5f, 0.5f, 0.5f);
+    }
+    const uint32_t t11 = micros();
+    printf("pwm: setPwm %.2fus each (3 phases via mcpwm_set_duty)\n",
+           static_cast<float>(t11 - t10) / 1000.0f);
+
+    const uint32_t t12 = micros();
+    bldcMotor.setPhaseVoltage(0.5f, 0.0f, 1.0f);
+    const uint32_t t13 = micros();
+    printf("foc: setPhaseVoltage %.2fus (sincos + clarke + 3 duty writes)\n",
+           static_cast<float>(t13 - t12));
     HAL::FocTaskResume();
 }
 
-void HAL_Board::motorWaitTep()
+void HAL_Board::motorWaitValley()
 {
 #if HAL_MOTOR_CURRENT_SENSE
     if (samplerDev == nullptr)
@@ -1372,13 +1514,13 @@ void HAL_Board::motorWaitTep()
     while (spins < kTepSpinLimit)
     {
         const uint32_t dir = (REG_READ(statusReg) & MCPWM_TIMER0_DIRECTION) != 0 ? 1u : 0u;
-        if (prevDir == 0u && dir == 1u)
+        if (prevDir == 1u && dir == 0u)
         {
-            tepWaitCount++;
+            syncWaitCount++;
             if (++pollDividerCount >= HAL_FOC_TEP_DIVIDER)
             {
                 pollDividerCount = 0;
-                tepMarkUs = micros();
+                valleyMarkUs = micros();
                 motor.tepSpins = spins;
                 if (spins > motor.tepSpinsMax)
                 {

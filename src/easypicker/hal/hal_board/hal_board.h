@@ -39,7 +39,7 @@ public:
     void motorSetCurrentPid(float p, float i) override;
     void motorHoldVoltage(float voltage) override;
     void motorHoldDaxis(float voltage) override;
-    void motorWaitTep() override;
+    void motorWaitValley() override;
     void motorSample() override;
     void motorSampleProbe(uint16_t count) override;
     void motorScanWindow(uint16_t cycles) override;

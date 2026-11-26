@@ -32,10 +32,22 @@ A single-axis BLDC picker controller on ESP32-S3: 14-bit magnetic encoder, integ
 | WS2812 | RGB strip | RMT | IO14 |
 | — | Board ID | GPIO | ID0/1/2 = IO42/41/40 |
 
+## Current sensing
+
+The MP6540 mirrors phase current on SO only while its low-side MOSFET conducts, so
+sampling must land inside that window. The MCPWM timers run centre-aligned, which puts
+the low-side window symmetrically around the carrier peak and makes it `(1 - D) * T` wide.
+The sampler syncs on the carrier valley and starts at `Dmax * T/2 + blanking`, i.e. at the
+window edge, so the two sequential 12-bit conversions stay inside the window as duty rises.
+Per-cycle duty is read back from the driver, and every cycle reports whether the
+conversions still fit (`ovr` / `late` in the `m` command).
+
+Carrier is 10 kHz. At 16 kHz the 17 µs two-phase conversion does not fit the window that
+remains at realistic duty, and the FOC compute would not fit the carrier.
+
 ## Build notes
 
 Two dependency constraints worth knowing before touching versions:
-
 - **SimpleFOC is pinned to 2.3.3.** From 2.3.4 the ESP32 driver moved from LEDC to MCPWM and requires ESP-IDF 5.x, which this platform does not provide.
 
 - **`Arduino-FOC-drivers` v1.0.9 ships one module that does not compile.** Its `motors/HybridStepperMotorOld` still overrides `int init()`, but SimpleFOC 2.3.3 declares `void init()`. That single directory is excluded from the build by `scripts/prune_focdrivers.py`, wired in through `extra_scripts`, so it runs automatically — **no manual step, a plain `pio run` on a fresh clone works**. Note this is the *stepper* driver; this project drives a BLDC motor and never references it, so nothing used is removed. SimpleFOC itself is unmodified. Remove the hook once upstream corrects the signature (still present on `master`).
@@ -59,8 +71,9 @@ Serial output reports IMU, encoder, power, CAN and motor state on independent sc
 | CAN TWAI 1 Mbps | done |
 | Peripherals (ADC / NTC / RGB / board ID) | done |
 | Encoder MT6816 | done |
-| Motor MP6540 open loop | scaffolding only, drive disabled |
-| FOC closed loop | pending |
+| Motor MP6540 open loop | done |
+| FOC voltage loop | done, stable over full speed range |
+| FOC current loop | done, stable over full speed range |
 
 ## License
 

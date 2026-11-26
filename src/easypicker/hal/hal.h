@@ -107,6 +107,10 @@ struct Data
     uint32_t tepMiss = 0;
     uint32_t glitchCount = 0;
     uint32_t sampleOverrun = 0;
+    uint32_t sampleLate = 0;
+    float dutyMax = 0.0f;
+    float sampleWindowUs = 0.0f;
+    float sampleOffsetUs = 0.0f;
     float focHz = 0.0f;
     float windowAvg = 0.0f;
     float windowMin = 0.0f;
@@ -240,8 +244,8 @@ public:
     virtual void motorHoldVoltage(float) {}
     static void MotorHoldDaxis(float voltage) { Get()->motorHoldDaxis(voltage); }
     virtual void motorHoldDaxis(float) {}
-    static void MotorWaitTep() { Get()->motorWaitTep(); }
-    virtual void motorWaitTep() {}
+    static void MotorWaitValley() { Get()->motorWaitValley(); }
+    virtual void motorWaitValley() {}
     static void MotorSample() { Get()->motorSample(); }
     virtual void motorSample() {}
     static void MotorSampleProbe(uint16_t count) { Get()->motorSampleProbe(count); }

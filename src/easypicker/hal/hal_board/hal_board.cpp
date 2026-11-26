@@ -17,19 +17,24 @@ namespace
     void focTaskEntry(void*)
     {
 #if HAL_FOC_TEP_POLL
+        uint32_t telemetryDivider = 0;
         for (;;)
         {
-            HAL::MotorWaitTep();
+            HAL::MotorWaitValley();
             if (HAL::IsFocPaused())
             {
                 vTaskDelay(pdMS_TO_TICKS(2));
                 continue;
             }
+            if (++telemetryDivider >= HAL_ENC_TELEMETRY_DIVIDER)
+            {
+                telemetryDivider = 0;
+                const uint32_t encStartUs = micros();
+                HAL::EncoderUpdate();
+                HAL::GetMotorData().encUs = micros() - encStartUs;
+            }
             HAL::MotorSample();
             HAL::MotorUpdate();
-            const uint32_t encStartUs = micros();
-            HAL::EncoderUpdate();
-            HAL::GetMotorData().encUs = micros() - encStartUs;
         }
 #elif HAL_FOC_SYNC_ISR
         for (;;)
