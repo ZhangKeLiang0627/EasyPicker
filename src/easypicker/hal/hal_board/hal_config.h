@@ -90,7 +90,7 @@
 
 #define HAL_PIN_VBUS_ADC 8
 #define HAL_PIN_TEMP_ADC 10
-#define HAL_POWER_POLL 1
+#define HAL_POWER_POLL 0
 
 #define HAL_PIN_RGB_DATA 14
 

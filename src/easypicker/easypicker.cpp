@@ -6,6 +6,7 @@
 #include "hal/hal.h"
 #include "hal/hal_board/hal_board.h"
 #include "hal/hal_board/hal_config.h"
+#include <soc/sens_reg.h>
 
 extern bool __adcAttachPin(uint8_t pin);
 extern uint16_t adcRead(uint8_t pin);
@@ -327,6 +328,91 @@ namespace
                 out.printf("tune: enc_print=%lums\n", (unsigned long)encoderPrintIntervalMs);
                 break;
             }
+            case 'k':
+            case 'K':
+            {
+                const uint8_t pins[3] = {HAL_PIN_MOTOR_SOA, HAL_PIN_MOTOR_SOB, HAL_PIN_MOTOR_SOC};
+                const uint8_t chans[3] = {0, 1, 8};
+                uint32_t timeouts = 0;
+                uint16_t lowVal[3] = {4095, 4095, 4095};
+                uint16_t highVal[3] = {0, 0, 0};
+                uint32_t sum[3] = {0, 0, 0};
+                const uint16_t rounds = 2000;
+                for (uint16_t round = 0; round < rounds; round++)
+                {
+                    for (uint8_t i = 0; i < 3; i++)
+                    {
+                        CLEAR_PERI_REG_MASK(SENS_SAR_MEAS1_CTRL2_REG, SENS_MEAS1_START_SAR_M);
+                        SET_PERI_REG_BITS(SENS_SAR_MEAS1_CTRL2_REG, SENS_SAR1_EN_PAD, (1u << chans[i]), SENS_SAR1_EN_PAD_S);
+                        SET_PERI_REG_MASK(SENS_SAR_MEAS1_CTRL2_REG, SENS_MEAS1_START_SAR_M);
+                        uint32_t guard = 0;
+                        while ((GET_PERI_REG_MASK(SENS_SAR_MEAS1_CTRL2_REG, SENS_MEAS1_DONE_SAR) == 0) && guard < 20000u)
+                        {
+                            guard++;
+                        }
+                        if (guard >= 20000u)
+                        {
+                            timeouts++;
+                            continue;
+                        }
+                        const uint16_t raw = READ_PERI_REG(SENS_SAR_MEAS1_CTRL2_REG) & 0x0FFFu;
+                        sum[i] += raw;
+                        if (raw < lowVal[i]) lowVal[i] = raw;
+                        if (raw > highVal[i]) highVal[i] = raw;
+                    }
+                }
+                CLEAR_PERI_REG_MASK(SENS_SAR_MEAS1_CTRL2_REG, SENS_MEAS1_START_SAR_M);
+                out.printf("adc stress: rounds=%u timeouts=%lu\n", rounds, (unsigned long)timeouts);
+                for (uint8_t i = 0; i < 3; i++)
+                {
+                    out.printf("adc stress: SO%c ch=%u avg=%u min=%u max=%u %.0fmV~%.0fmV\n",
+                               'A' + i,
+                               chans[i],
+                               (unsigned)(sum[i] / rounds),
+                               lowVal[i],
+                               highVal[i],
+                               lowVal[i] * 3300 / 4095,
+                               highVal[i] * 3300 / 4095);
+                }
+                fflush(stdout);
+                break;
+            }
+            case 'w':
+            case 'W':
+            {
+                out.print("adc bit sweep (EN_PAD bit -> raw/mV):\n");
+                for (uint8_t pin = 1; pin <= 10; pin++)
+                {
+                    __adcAttachPin(pin);
+                }
+                out.printf("official: p1=%dmV p2=%dmV p9=%dmV p8=%dmV p10=%dmV\n",
+                           analogReadMilliVolts(1),
+                           analogReadMilliVolts(2),
+                           analogReadMilliVolts(9),
+                           analogReadMilliVolts(8),
+                           analogReadMilliVolts(10));
+                fflush(stdout);
+                for (uint8_t bit = 0; bit < 12; bit++)
+                {
+                    CLEAR_PERI_REG_MASK(SENS_SAR_MEAS1_CTRL2_REG, SENS_MEAS1_START_SAR_M);
+                    SET_PERI_REG_BITS(SENS_SAR_MEAS1_CTRL2_REG, SENS_SAR1_EN_PAD, (1u << bit), SENS_SAR1_EN_PAD_S);
+                    SET_PERI_REG_MASK(SENS_SAR_MEAS1_CTRL2_REG, SENS_MEAS1_START_SAR_M);
+                    uint32_t guard = 0;
+                    while ((GET_PERI_REG_MASK(SENS_SAR_MEAS1_CTRL2_REG, SENS_MEAS1_DONE_SAR) == 0) && guard < 20000u)
+                    {
+                        guard++;
+                    }
+                    const uint16_t raw = READ_PERI_REG(SENS_SAR_MEAS1_CTRL2_REG) & 0x0FFFu;
+                    out.printf("bit=%-2u raw=%4u %4umV%s\n",
+                               bit,
+                               raw,
+                               raw * 3300 / 4095,
+                               guard >= 20000u ? "  TIMEOUT" : "");
+                    fflush(stdout);
+                }
+                CLEAR_PERI_REG_MASK(SENS_SAR_MEAS1_CTRL2_REG, SENS_MEAS1_START_SAR_M);
+                break;
+            }
             case 'y':
             case 'Y':
             {
@@ -401,7 +487,7 @@ namespace
             case '?':
             case 'h':
             case 'H':
-                out.print("cmds: p<i> i<i> f<lpf> b<pllbw> g<ms> x<so> y<probe> r<reset> c<cur> m<currdiag> v<rev/s> t<rad/s> e<0|1> q<0|1> d s ?\n");
+                out.print("cmds: p<i> i<i> f<lpf> b<pllbw> g<ms> x<so> y<probe> z<sweep> w<bits> k<stress> r<reset> c<cur> m<currdiag> v<rev/s> t<rad/s> e<0|1> q<0|1> d s ?\n");
                 break;
             default:
                 out.printf("unknown: %s\n", line);
