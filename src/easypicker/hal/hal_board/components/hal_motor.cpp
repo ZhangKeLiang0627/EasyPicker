@@ -14,7 +14,67 @@
 
 namespace
 {
-    BLDCDriver3PWM pwmDriver(HAL_PIN_MOTOR_PWMA, HAL_PIN_MOTOR_PWMB, HAL_PIN_MOTOR_PWMC);
+    class McPwmDriver : public BLDCDriver3PWM
+    {
+    public:
+        McPwmDriver(int pinA, int pinB, int pinC) : BLDCDriver3PWM(pinA, pinB, pinC) {}
+
+        void setPwm(float Ua, float Ub, float Uc) override
+        {
+            dc_a = _constrain(Ua / voltage_power_supply, 0.0f, 1.0f);
+            dc_b = _constrain(Ub / voltage_power_supply, 0.0f, 1.0f);
+            dc_c = _constrain(Uc / voltage_power_supply, 0.0f, 1.0f);
+
+            if (!fastWrites)
+            {
+                BLDCDriver3PWM::setPwm(Ua, Ub, Uc);
+                return;
+            }
+
+            writeCompare(0, dc_a);
+            writeCompare(1, dc_b);
+            writeCompare(2, dc_c);
+        }
+
+        void armFastWrites(int unit)
+        {
+            mcpwmUnit = unit;
+            genA[0] = MCPWM_GEN0_TSTMP_A_REG(unit);
+            genA[1] = MCPWM_GEN1_TSTMP_A_REG(unit);
+            genA[2] = MCPWM_GEN2_TSTMP_A_REG(unit);
+            genCfg[0] = MCPWM_GEN0_STMP_CFG_REG(unit);
+            genCfg[1] = MCPWM_GEN1_STMP_CFG_REG(unit);
+            genCfg[2] = MCPWM_GEN2_STMP_CFG_REG(unit);
+
+            for (uint8_t index = 0; index < 3; index++)
+            {
+                cfgBase[index] = REG_READ(genCfg[index]) & ~MCPWM_GEN0_A_SHDW_FULL;
+            }
+            fastWrites = true;
+        }
+
+        void setCompareFullScale(uint32_t scale) { fullScale = scale; }
+        bool compareFullScaleReady() const { return fullScale != 0; }
+        uint32_t compareFullScaleValue() const { return fullScale; }
+        void disarmFastWrites() { fastWrites = false; }
+
+    private:
+        void writeCompare(uint8_t gen, float duty)
+        {
+            const uint32_t compare = static_cast<uint32_t>(duty * static_cast<float>(fullScale) + 0.5f);
+            REG_WRITE(genA[gen], compare & MCPWM_GEN0_A);
+            REG_WRITE(genCfg[gen], cfgBase[gen] | MCPWM_GEN0_A_SHDW_FULL);
+        }
+
+        bool fastWrites = false;
+        int mcpwmUnit = 0;
+        uint32_t fullScale = 0;
+        uint32_t genA[3] = {0, 0, 0};
+        uint32_t genCfg[3] = {0, 0, 0};
+        uint32_t cfgBase[3] = {0, 0, 0};
+    };
+
+    McPwmDriver pwmDriver(HAL_PIN_MOTOR_PWMA, HAL_PIN_MOTOR_PWMB, HAL_PIN_MOTOR_PWMC);
     BLDCMotor bldcMotor(HAL_MOTOR_POLE_PAIRS);
 
 #if HAL_MOTOR_CURRENT_SENSE
@@ -75,6 +135,8 @@ namespace
     volatile bool traceReady = false;
     uint16_t traceStrideCount = 0;
 
+    bool useSvPwm = HAL_MOTOR_SVPWM != 0;
+
     float voltageLimitNow = HAL_MOTOR_VOLTAGE_LIMIT;
     float currentLimitNow = HAL_MOTOR_CURRENT_LIMIT;
 
@@ -121,6 +183,12 @@ namespace
             return -limit;
         }
         return value;
+    }
+
+    void applyModulation()
+    {
+        bldcMotor.foc_modulation = useSvPwm ? FOCModulationType::SpaceVectorPWM
+                                            : FOCModulationType::SinePWM;
     }
 
     void resetOuterLoops()
@@ -837,6 +905,9 @@ bool HAL_Board::motorInit()
 #endif
 
     bldcMotor.init();
+    applyModulation();
+    motorCalibrateFastPwm();
+    motorSetFastPwm(HAL_MOTOR_FAST_PWM != 0);
 
     initialized = true;
     motor.installed = true;
@@ -856,6 +927,55 @@ bool HAL_Board::motorInit()
            HAL_MOTOR_VOLTAGE_LIMIT);
     return true;
 #endif
+}
+
+void HAL_Board::motorSetFastPwm(bool enabled)
+{
+    if (enabled && pwmDriver.compareFullScaleReady())
+    {
+        pwmDriver.armFastWrites(samplerUnitIndex);
+        Serial.printf("pwm: fast register writes ON (scale %lu)\n",
+                      static_cast<unsigned long>(pwmDriver.compareFullScaleValue()));
+        return;
+    }
+
+    pwmDriver.disarmFastWrites();
+    Serial.printf("pwm: fast register writes %s\n", enabled ? "unavailable" : "OFF");
+}
+
+void HAL_Board::motorCalibrateFastPwm()
+{
+    if (samplerDev == nullptr)
+    {
+        return;
+    }
+
+    HAL::FocTaskPause();
+    setDriverSleep(false);
+    delay(2);
+
+    const float half = HAL_MOTOR_VOLTAGE_SUPPLY * 0.5f;
+    pwmDriver.setPwm(half, half, half);
+    delayMicroseconds(50);
+    const uint32_t compareAtHalf = REG_READ(MCPWM_GEN0_TSTMP_A_REG(samplerUnitIndex)) & MCPWM_GEN0_A;
+    const uint32_t compareB = REG_READ(MCPWM_GEN1_TSTMP_A_REG(samplerUnitIndex)) & MCPWM_GEN0_A;
+    const uint32_t compareC = REG_READ(MCPWM_GEN2_TSTMP_A_REG(samplerUnitIndex)) & MCPWM_GEN0_A;
+
+    if (compareAtHalf == 0 || compareAtHalf != compareB || compareAtHalf != compareC)
+    {
+        Serial.printf("pwm: fast path disabled, 50%% probe uneven (%lu/%lu/%lu)\n",
+                      static_cast<unsigned long>(compareAtHalf),
+                      static_cast<unsigned long>(compareB),
+                      static_cast<unsigned long>(compareC));
+        HAL::FocTaskResume();
+        return;
+    }
+
+    pwmDriver.setCompareFullScale(compareAtHalf * 2u);
+    Serial.printf("pwm: compare full scale %lu at duty 0.50 (%lu)\n",
+                  static_cast<unsigned long>(compareAtHalf * 2u),
+                  static_cast<unsigned long>(compareAtHalf));
+    HAL::FocTaskResume();
 }
 
 void HAL_Board::motorEnable()
@@ -1375,6 +1495,13 @@ float HAL_Board::motorVelocityP() { return velocityKp; }
 float HAL_Board::motorVelocityI() { return velocityKi; }
 
 float HAL_Board::motorVelocityLpf() { return velocityFeedbackTf; }
+
+void HAL_Board::motorSetModulation(bool svpwm)
+{
+    useSvPwm = svpwm;
+    applyModulation();
+    Serial.printf("modulation: %s\n", useSvPwm ? "space vector (midpoint clamp)" : "sine");
+}
 
 void HAL_Board::motorSetHoldTuning(float bandDeg, float stiffness, float damping)
 {

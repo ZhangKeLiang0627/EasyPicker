@@ -59,6 +59,9 @@ public:
     void motorDumpPwm() override;
     void motorSetAnglePid(float p) override;
     void motorSetHoldTuning(float bandDeg, float stiffness, float damping) override;
+    void motorSetModulation(bool svpwm) override;
+    void motorSetFastPwm(bool enabled) override;
+    void motorCalibrateFastPwm() override;
     float motorAngleP() override;
     void motorSetTorque(float amps) override;
     void motorSetAngleTarget(float radians) override;

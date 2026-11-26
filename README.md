@@ -46,14 +46,38 @@ delivered high-side garbage, which drove the current loop into a limit cycle (iq
 -0.9..+1.2 A, uq railing) and made the rotor jerk. Per-cycle duty is read back from the
 driver, and every cycle reports whether the conversions fit (`ovr` / `drop` in `m`).
 
-Carrier is 10 kHz, and **this bounds the usable phase voltage**:
+**This bounds the usable phase voltage and the carrier at the same time:**
 
 ```
-low-side window = (0.5 - |U| / Vbus) * T   must exceed the two-phase conversion time
+low-side window = (1 - D) * T        must exceed the two-phase conversion (18 µs)
 ```
 
-With an 18 µs conversion at Vbus 12 V that caps |U| at about 3.8 V. The shipped limit is
-3.0 V. Raising it needs a faster SAR conversion, not a bigger constant.
+| Carrier | Period | Window at D=0.5 | Max duty for 18 µs | Max \|U\| at 12 V |
+| --- | --- | --- | --- | --- |
+| 10 kHz | 100 µs | 50 µs | 0.82 | 3.8 V |
+| 15 kHz | 66.7 µs | 33 µs | 0.73 | **2.8 V** |
+| 20 kHz | 50 µs | 25 µs | 0.64 | 1.7 V |
+
+So a higher carrier buys a faster loop but costs voltage headroom, and both are capped by
+the same slow converter. Measured at the shipped 3.0 V limit and light load, duty stays near
+0.52, so 15 kHz still leaves a 33 µs window — that is the chosen operating point.
+
+### Why not skip the window sync
+
+A common shortcut is to call `adc1_get_raw()` anywhere in the loop and average many reads.
+That works only if the current loop is not closed: outside the low-side window the shunt
+amplifier output does not represent phase current, so such a reading is fine for a display
+and useless for a controller. This design needs torque accuracy and overcurrent protection,
+so the window sync stays.
+
+### MCPWM duty writes
+
+`mcpwm_set_duty()` costs 7.5 µs per call, 22 µs per cycle for three phases. Writing the
+compare register directly takes 1.5 µs. **The trap:** `TSTMP_A` only holds the compare
+value; the shadow-transfer flag `A_SHDW_FULL` lives in a different register (`STMP_CFG`,
+bit 8). Writing the compare without setting that flag leaves the new duty in the shadow and
+the PWM keeps emitting the old one, which silently corrupts commutation. Both writes are
+required. Measured effect at 15 kHz: `setPwm` 7.54 -> 1.46 µs, `loopFOC` 25.7 -> 6.8 µs.
 
 ## Control structure
 
@@ -107,9 +131,10 @@ Known limits, measured rather than assumed:
 - **Below ~1 rev/s** the speed swings on a ~15 Hz cycle that does not scale with speed, so it
   is control-loop self-excitation rather than cogging. At 1 rev/s the measured speed runs
   between 300 and 1400 deg/s.
-- **The FOC task only reaches ~5.4 kHz** although the carrier is 10 kHz: one iteration costs
-  about 110 µs, so roughly every second valley is skipped. This halves every loop bandwidth
-  and is the leading suspect for the low-speed sway above. `m` reports the measured rate.
+- **The FOC task reaches ~7.6 kHz on a 15 kHz carrier**, not the full rate: remaining cost is
+  the 18 µs ADC conversion plus task jitter (`cycle` peaks at 548 µs when the Arduino loop
+  task on core 1 gets scheduled). A 20 kHz carrier pushes the update rate to 9.9 kHz but
+  discards 11-21 % of samples, so 15 kHz is the balance point. `m` reports the measured rate.
 - **Above 3.8 V** phase voltage the low-side window can no longer hold both conversions.
 - Small position steps (<15°) overshoot because breaking stiction needs a torque that a
   closed loop cannot apply gradually.

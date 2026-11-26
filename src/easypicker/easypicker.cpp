@@ -434,6 +434,13 @@ namespace
                 HAL::MotorResetController();
                 out.print("tune: reset ok\n");
                 break;
+            case ':':
+                HAL::MotorCalibrateFastPwm();
+                HAL::MotorSetFastPwm(value != 0.0f);
+                break;
+            case ';':
+                HAL::MotorSetModulation(value != 0.0f);
+                break;
             case ',':
                 HAL::MotorSetHoldTuning(value, NAN, NAN);
                 break;
