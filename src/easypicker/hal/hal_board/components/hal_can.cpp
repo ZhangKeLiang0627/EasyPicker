@@ -1,3 +1,4 @@
+#include <Arduino.h>
 #include "driver/twai.h"
 #include <cstring>
 #include "../hal_board.h"
@@ -61,21 +62,21 @@ void HAL_Board::canInit()
     esp_err_t result = twai_driver_install(&generalConfig, &timing, &filter);
     if (result != ESP_OK)
     {
-        printf("twai install failed: %d\n", result);
+        Serial.printf("twai install failed: %d\n", result);
         return;
     }
 
     result = twai_start();
     if (result != ESP_OK)
     {
-        printf("twai start failed: %d\n", result);
+        Serial.printf("twai start failed: %d\n", result);
         twai_driver_uninstall();
         return;
     }
 
     canInstalled = true;
     canStats.installed = true;
-    printf("twai ready: %d kbps tx=%d rx=%d %s\n", HAL_CAN_BITRATE_KBPS, HAL_PIN_CAN_TX, HAL_PIN_CAN_RX,
+    Serial.printf("twai ready: %d kbps tx=%d rx=%d %s\n", HAL_CAN_BITRATE_KBPS, HAL_PIN_CAN_TX, HAL_PIN_CAN_RX,
            HAL_CAN_SELF_TEST ? "self-test" : "normal");
 }
 

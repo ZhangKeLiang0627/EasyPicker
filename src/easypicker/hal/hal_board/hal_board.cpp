@@ -18,6 +18,7 @@ namespace
     {
 #if HAL_FOC_TEP_POLL
         uint32_t telemetryDivider = 0;
+        uint32_t powerDivider = 0;
         for (;;)
         {
             HAL::MotorWaitValley();
@@ -26,6 +27,14 @@ namespace
                 vTaskDelay(pdMS_TO_TICKS(2));
                 continue;
             }
+
+            if (++powerDivider >= HAL_POWER_SAMPLE_DIVIDER)
+            {
+                powerDivider = 0;
+                HAL::MotorSamplePower();
+                continue;
+            }
+
             if (++telemetryDivider >= HAL_ENC_TELEMETRY_DIVIDER)
             {
                 telemetryDivider = 0;
@@ -115,17 +124,17 @@ void HAL_Board::init()
     encoderInit();
     motorInit();
 
-    printf("easypicker boot: %s, imu %s, can %s\n",
+    Serial.printf("easypicker boot: %s, imu %s, can %s\n",
            type(),
            imu.present ? "ready" : "missing",
            canStats.installed ? "ready" : "missing");
-    printf("board id: dip=%u -> can node=%u (dip id0=%d id1=%d id2=%d)\n",
+    Serial.printf("board id: dip=%u -> can node=%u (dip id0=%d id1=%d id2=%d)\n",
            boardId,
            canNodeId,
            digitalRead(HAL_PIN_BOARD_ID0),
            digitalRead(HAL_PIN_BOARD_ID1),
            digitalRead(HAL_PIN_BOARD_ID2));
-    printf("power: vin %.2fV (%.0fmV) | ntc %.0f ohm | %.1fC\n",
+    Serial.printf("power: vin %.2fV (%.0fmV) | ntc %.0f ohm | %.1fC\n",
            power.vinVolts,
            power.vinMillivolts,
            power.ntcOhm,
@@ -144,21 +153,21 @@ void HAL_Board::init()
                             &focTaskHandle,
                             HAL_FOC_TASK_CORE);
 #if HAL_FOC_TEP_POLL
-    printf("foc task: core %d, prio %d, tep poll %dHz pwm / %d = %dHz\n",
+    Serial.printf("foc task: core %d, prio %d, tep poll %dHz pwm / %d = %dHz\n",
            HAL_FOC_TASK_CORE,
            HAL_FOC_TASK_PRIORITY,
            HAL_MOTOR_PWM_FREQUENCY,
            HAL_FOC_TEP_DIVIDER,
            HAL_MOTOR_PWM_FREQUENCY / HAL_FOC_TEP_DIVIDER);
 #elif HAL_FOC_SYNC_ISR
-    printf("foc task: core %d, prio %d, isr sync %dHz pwm / %d = %dHz\n",
+    Serial.printf("foc task: core %d, prio %d, isr sync %dHz pwm / %d = %dHz\n",
            HAL_FOC_TASK_CORE,
            HAL_FOC_TASK_PRIORITY,
            HAL_MOTOR_PWM_FREQUENCY,
            HAL_FOC_TEP_DIVIDER,
            HAL_MOTOR_PWM_FREQUENCY / HAL_FOC_TEP_DIVIDER);
 #else
-    printf("foc task: core %d, priority %d, %dms interval\n",
+    Serial.printf("foc task: core %d, priority %d, %dms interval\n",
            HAL_FOC_TASK_CORE,
            HAL_FOC_TASK_PRIORITY,
            HAL_FOC_TASK_INTERVAL_MS);

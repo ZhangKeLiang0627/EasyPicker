@@ -1,3 +1,4 @@
+#include <Arduino.h>
 #include <Wire.h>
 #include <math.h>
 #include <ImuDrv.hpp>
@@ -13,17 +14,17 @@ namespace
     uint8_t scanBus()
     {
         uint8_t found = 0;
-        printf("i2c scan (sda=%d scl=%d):", HAL_PIN_I2C_SDA, HAL_PIN_I2C_SCL);
+        Serial.printf("i2c scan (sda=%d scl=%d):", HAL_PIN_I2C_SDA, HAL_PIN_I2C_SCL);
         for (uint8_t address = 1; address < 127; address++)
         {
             Wire.beginTransmission(address);
             if (Wire.endTransmission() == 0)
             {
-                printf(" 0x%02X", address);
+                Serial.printf(" 0x%02X", address);
                 found++;
             }
         }
-        printf(" -> %u device(s)\n", found);
+        Serial.printf(" -> %u device(s)\n", found);
         return found;
     }
 } // namespace
@@ -34,7 +35,7 @@ void HAL_Board::sensorInit()
 
     if (scanBus() == 0)
     {
-        printf("i2c: no device acked, bus idle high but nothing responds (check imu soldering)\n");
+        Serial.printf("i2c: no device acked, bus idle high but nothing responds (check imu soldering)\n");
     }
 
     const uint8_t addresses[] = {QMI8658_L_SLAVE_ADDRESS, QMI8658_H_SLAVE_ADDRESS};
@@ -49,7 +50,7 @@ void HAL_Board::sensorInit()
 
     if (!imu.present)
     {
-        printf("qmi8658 not found at 0x%02X / 0x%02X\n", QMI8658_L_SLAVE_ADDRESS, QMI8658_H_SLAVE_ADDRESS);
+        Serial.printf("qmi8658 not found at 0x%02X / 0x%02X\n", QMI8658_L_SLAVE_ADDRESS, QMI8658_H_SLAVE_ADDRESS);
         return;
     }
 
@@ -58,7 +59,7 @@ void HAL_Board::sensorInit()
     imuDevice.enableAccel();
     imuDevice.enableGyro();
 
-    printf("qmi8658 ready, chip id 0x%02X\n", imuDevice.getChipID());
+    Serial.printf("qmi8658 ready, chip id 0x%02X\n", imuDevice.getChipID());
 }
 
 void HAL_Board::imuUpdate()

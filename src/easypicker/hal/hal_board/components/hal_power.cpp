@@ -6,66 +6,24 @@
 
 namespace
 {
-    constexpr uint8_t kAdcSamples = 16;
+    constexpr float kAdcReferenceMv = 3300.0f;
+    constexpr float kAdcFullScale = 4095.0f;
     constexpr float kAdcSaturationMillivolts = 3200.0f;
+    constexpr uint16_t kAdcTimeout = 0xFFFFu;
 
     ADC_CAL::Curve vinCurve;
     ADC_CAL::Curve tempCurve;
 
-    struct Accumulator
-    {
-        uint32_t sum = 0;
-        uint8_t count = 0;
-        uint16_t average = 0;
-        bool filled = false;
+    uint16_t lastVinRaw = 0;
+    uint16_t lastTempRaw = 0;
 
-        void add(uint16_t raw)
-        {
-            sum += raw;
-            count++;
-            if (count < kAdcSamples)
-            {
-                return;
-            }
-
-            average = static_cast<uint16_t>(sum / count);
-            sum = 0;
-            count = 0;
-            filled = true;
-        }
-
-        bool take()
-        {
-            if (!filled)
-            {
-                return false;
-            }
-
-            filled = false;
-            return true;
-        }
-    };
-
-    Accumulator vinSamples;
-    Accumulator tempSamples;
-
-    uint16_t averageRawBlocking(uint8_t pin)
-    {
-        uint32_t sum = 0;
-        for (uint8_t index = 0; index < kAdcSamples; index++)
-        {
-            sum += analogRead(pin);
-        }
-        return static_cast<uint16_t>(sum / kAdcSamples);
-    }
-
-    float toMillivolts(uint8_t pin, uint16_t raw, const ADC_CAL::Curve& curve)
+    float rawToMillivolts(uint16_t raw, const ADC_CAL::Curve& curve)
     {
         if (curve.isCalibrated())
         {
             return curve.toMillivolts(raw);
         }
-        return analogReadMilliVolts(pin);
+        return static_cast<float>(raw) * kAdcReferenceMv / kAdcFullScale;
     }
 
     float ntcToCelsius(float ntcOhm)
@@ -84,117 +42,114 @@ namespace
     {
         if (!curve.isCalibrated())
         {
-            printf("%s cal: not calibrated, using esp_adc_cal (efuse two-point)\n", name);
+            Serial.printf("%s cal: not calibrated, using raw/4095*3300mV\n", name);
             return;
         }
 
-        printf("%s cal: %u points", name, curve.pointCount());
+        Serial.printf("%s cal: %u points", name, curve.pointCount());
         for (uint8_t index = 0; index < curve.pointCount(); index++)
         {
-            printf(" [%u->%.1fmV]", curve.point(index).raw, curve.point(index).millivolts);
+            Serial.printf(" [%u->%.1fmV]", curve.point(index).raw, curve.point(index).millivolts);
         }
-        printf("\n");
+        Serial.printf("\n");
     }
 } // namespace
 
 void HAL_Board::powerInit()
 {
-    analogReadResolution(12);
-    analogSetPinAttenuation(HAL_PIN_VBUS_ADC, ADC_11db);
-    analogSetPinAttenuation(HAL_PIN_TEMP_ADC, ADC_11db);
-
-    const float vinMillivolts = analogReadMilliVolts(HAL_PIN_VBUS_ADC);
-    power.vinMillivolts = vinMillivolts;
-    power.vinVolts = vinMillivolts * HAL_VBUS_DIVIDER_RATIO / 1000.0f;
-
-    if (power.vinVolts >= HAL_VIN_CAL_MIN_VOLTS)
-    {
-        powerCalibrateVin(HAL_VIN_CAL_REFERENCE);
-    }
-    else
-    {
-        printf("vin cal: skipped, only %.2fV present (need >= %.1fV)\n",
-               power.vinVolts,
-               HAL_VIN_CAL_MIN_VOLTS);
-    }
+    power.vinVolts = 0.0f;
+    power.vinMillivolts = 0.0f;
+    power.temperatureC = 0.0f;
+    power.ntcOhm = 0.0f;
+    power.valid = false;
 
     describeCurve("vin", vinCurve);
     describeCurve("temp", tempCurve);
 }
 
-void HAL_Board::powerPoll()
-{
-    vinSamples.add(analogRead(HAL_PIN_VBUS_ADC));
-    tempSamples.add(analogRead(HAL_PIN_TEMP_ADC));
+void HAL_Board::powerPoll() {}
 
-    const bool vinReady = vinSamples.take();
-    const bool tempReady = tempSamples.take();
-    if (!vinReady || !tempReady)
+void HAL_Board::powerAdoptRaw(uint16_t vinRaw, uint16_t tempRaw)
+{
+    if (vinRaw != kAdcTimeout && vinRaw != 0)
     {
-        return;
+        lastVinRaw = vinRaw;
+        const float vinMillivolts = rawToMillivolts(vinRaw, vinCurve);
+        power.vinMillivolts = vinMillivolts;
+        power.vinVolts = vinMillivolts * HAL_VBUS_DIVIDER_RATIO / 1000.0f;
     }
 
-    const float vinMillivolts = toMillivolts(HAL_PIN_VBUS_ADC, vinSamples.average, vinCurve);
-    power.vinMillivolts = vinMillivolts;
-    power.vinVolts = vinMillivolts * HAL_VBUS_DIVIDER_RATIO / 1000.0f;
+    if (tempRaw != kAdcTimeout && tempRaw != 0)
+    {
+        lastTempRaw = tempRaw;
+        const float fixedMillivolts = rawToMillivolts(tempRaw, tempCurve);
+        const bool inRange = fixedMillivolts > 0.0f && fixedMillivolts < kAdcSaturationMillivolts;
 
-    const float fixedMillivolts = toMillivolts(HAL_PIN_TEMP_ADC, tempSamples.average, tempCurve);
-    const bool inRange = fixedMillivolts > 0.0f && fixedMillivolts < kAdcSaturationMillivolts;
+#if HAL_NTC_ON_LOW_SIDE
+        power.ntcOhm = inRange ? HAL_NTC_FIXED_OHM * fixedMillivolts / (HAL_NTC_SUPPLY_MV - fixedMillivolts) : 0.0f;
+#else
+        power.ntcOhm = inRange ? HAL_NTC_FIXED_OHM * (HAL_NTC_SUPPLY_MV - fixedMillivolts) / fixedMillivolts : 0.0f;
+#endif
+        power.temperatureC = ntcToCelsius(power.ntcOhm);
+    }
 
-    power.ntcOhm = inRange ? HAL_NTC_FIXED_OHM * (HAL_NTC_SUPPLY_MV - fixedMillivolts) / fixedMillivolts : 0.0f;
-    power.temperatureC = ntcToCelsius(power.ntcOhm);
-    power.valid = true;
+    power.valid = lastVinRaw != 0;
 }
-
-uint16_t HAL_Board::powerVinRaw() { return averageRawBlocking(HAL_PIN_VBUS_ADC); }
-
-uint16_t HAL_Board::powerTempRaw() { return averageRawBlocking(HAL_PIN_TEMP_ADC); }
 
 bool HAL_Board::powerCalibrateVin(float realVolts)
 {
-    if (realVolts <= 0.0f)
+    if (realVolts <= 0.0f || lastVinRaw == 0)
     {
         return false;
     }
 
-    const uint16_t raw = averageRawBlocking(HAL_PIN_VBUS_ADC);
     const float targetMillivolts = realVolts * 1000.0f / HAL_VBUS_DIVIDER_RATIO;
-    const float measuredBefore = analogReadMilliVolts(HAL_PIN_VBUS_ADC) * HAL_VBUS_DIVIDER_RATIO / 1000.0f;
+    const float measuredBefore = rawToMillivolts(lastVinRaw, vinCurve) * HAL_VBUS_DIVIDER_RATIO / 1000.0f;
 
     vinCurve.clear();
     vinCurve.addPoint(0, 0.0f);
-    if (!vinCurve.addPoint(raw, targetMillivolts))
+    if (!vinCurve.addPoint(lastVinRaw, targetMillivolts))
     {
         return false;
     }
 
-    const float measuredAfter = vinCurve.toMillivolts(raw) * HAL_VBUS_DIVIDER_RATIO / 1000.0f;
-    printf("vin cal: raw=%u, was %.2fV, now %.2fV (target %.2fV), scale x%.4f\n",
-           raw,
-           measuredBefore,
-           measuredAfter,
-           realVolts,
-           realVolts / measuredBefore);
+    power.vinMillivolts = vinCurve.toMillivolts(lastVinRaw);
+    power.vinVolts = power.vinMillivolts * HAL_VBUS_DIVIDER_RATIO / 1000.0f;
+
+    Serial.printf("vin cal: raw=%u, was %.2fV, now %.2fV (target %.2fV), scale x%.4f\n",
+                  lastVinRaw,
+                  measuredBefore,
+                  power.vinVolts,
+                  realVolts,
+                  measuredBefore > 0.0f ? realVolts / measuredBefore : 0.0f);
     return true;
 }
 
 bool HAL_Board::powerCalibrateTemp(float realCelsius)
 {
-    const float ntcOhm = HAL_NTC_NOMINAL_OHM * expf(HAL_NTC_BETA * ((1.0f / (realCelsius + 273.15f)) - (1.0f / (HAL_NTC_NOMINAL_C + 273.15f))));
-    const float millivolts = HAL_NTC_SUPPLY_MV * HAL_NTC_FIXED_OHM / (ntcOhm + HAL_NTC_FIXED_OHM);
-
-    const uint16_t raw = averageRawBlocking(HAL_PIN_TEMP_ADC);
-    if (!tempCurve.addPoint(raw, millivolts))
+    if (lastTempRaw == 0)
     {
         return false;
     }
 
-    printf("temp cal: raw=%u -> %.1fC (%.0fohm, %.1fmV), %u point(s)\n",
-           raw,
-           realCelsius,
-           ntcOhm,
-           millivolts,
-           tempCurve.pointCount());
+    const float ntcOhm = HAL_NTC_NOMINAL_OHM * expf(HAL_NTC_BETA * ((1.0f / (realCelsius + 273.15f)) - (1.0f / (HAL_NTC_NOMINAL_C + 273.15f))));
+#if HAL_NTC_ON_LOW_SIDE
+    const float millivolts = HAL_NTC_SUPPLY_MV * ntcOhm / (HAL_NTC_FIXED_OHM + ntcOhm);
+#else
+    const float millivolts = HAL_NTC_SUPPLY_MV * HAL_NTC_FIXED_OHM / (ntcOhm + HAL_NTC_FIXED_OHM);
+#endif
+
+    if (!tempCurve.addPoint(lastTempRaw, millivolts))
+    {
+        return false;
+    }
+
+    Serial.printf("temp cal: raw=%u -> %.1fC (%.0fohm, %.1fmV), %u point(s)\n",
+                  lastTempRaw,
+                  realCelsius,
+                  ntcOhm,
+                  millivolts,
+                  tempCurve.pointCount());
     return true;
 }
 
@@ -202,5 +157,9 @@ void HAL_Board::powerResetCalibration()
 {
     vinCurve.clear();
     tempCurve.clear();
-    printf("cal: cleared, back to esp_adc_cal\n");
+    Serial.printf("cal: cleared, back to raw/4095*3300mV\n");
 }
+
+uint16_t HAL_Board::powerVinRaw() { return lastVinRaw; }
+
+uint16_t HAL_Board::powerTempRaw() { return lastTempRaw; }

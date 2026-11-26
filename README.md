@@ -39,11 +39,37 @@ sampling must land inside that window. The MCPWM timers run centre-aligned, whic
 the low-side window symmetrically around the carrier peak and makes it `(1 - D) * T` wide.
 The sampler syncs on the carrier valley and starts at `Dmax * T/2 + blanking`, i.e. at the
 window edge, so the two sequential 12-bit conversions stay inside the window as duty rises.
-Per-cycle duty is read back from the driver, and every cycle reports whether the
-conversions still fit (`ovr` / `late` in the `m` command).
 
-Carrier is 10 kHz. At 16 kHz the 17 µs two-phase conversion does not fit the window that
-remains at realistic duty, and the FOC compute would not fit the carrier.
+A conversion that would run past the window is **discarded and the previous sample is
+held**, never fed to the current PI. Without that, roughly 23 % of cycles at elevated duty
+delivered high-side garbage, which drove the current loop into a limit cycle (iq swinging
+-0.9..+1.2 A, uq railing) and made the rotor jerk. Per-cycle duty is read back from the
+driver, and every cycle reports whether the conversions fit (`ovr` / `drop` in `m`).
+
+Carrier is 10 kHz, and **this bounds the usable phase voltage**:
+
+```
+low-side window = (0.5 - |U| / Vbus) * T   must exceed the two-phase conversion time
+```
+
+With an 18 µs conversion at Vbus 12 V that caps |U| at about 3.8 V. The shipped limit is
+3.0 V. Raising it needs a faster SAR conversion, not a bigger constant.
+
+## Control structure
+
+Three loops, explicitly separated in time:
+
+| Loop | Rate | Notes |
+| --- | --- | --- |
+| Current (iq/id) | 10 kHz | one iteration per carrier, inside `loopFOC()` |
+| Velocity | 1 kHz | own PI, output is an iq command, `HAL_FOC_OUTER_DIVIDER` |
+| Position | 1 kHz | sqrt velocity profile feeding the velocity loop |
+
+The velocity loop runs on its own estimator rather than `shaft_velocity`: the encoder's
+internal PLL has no bound on its integral state and diverges under load reversal, whereas
+an 8 ms window on absolute angle stays stable. Its integral is clamped to a small budget
+(`HAL_MOTOR_VEL_INTEGRAL_LIMIT`) instead of the full current limit — clamping to 1 A let
+the integrator wind up while the rotor was stuck and then slam it free.
 
 ## Build notes
 
@@ -72,8 +98,18 @@ Serial output reports IMU, encoder, power, CAN and motor state on independent sc
 | Peripherals (ADC / NTC / RGB / board ID) | done |
 | Encoder MT6816 | done |
 | Motor MP6540 open loop | done |
-| FOC voltage loop | done, stable over full speed range |
-| FOC current loop | done, stable over full speed range |
+| Current loop | done, tracks iq to within 1 mA |
+| Velocity loop | usable from 0.5 rev/s up, ±5 % |
+| Position loop | usable, <5 % overshoot on 30°-90° steps |
+
+Known limits, measured rather than assumed:
+
+- **Below ~0.3 rev/s** the rotor sticks and slips. With a constant 0.15 A the measured speed
+  still varies between -125 and -1020 deg/s, so the roughness is mechanical stiction, not a
+  tuning error. Velocity ripple stays around 20-40 % at all speeds.
+- **Above 3.8 V** phase voltage the low-side window can no longer hold both conversions.
+- Small position steps (<15°) overshoot because breaking stiction needs a torque that a
+  closed loop cannot apply gradually.
 
 ## License
 

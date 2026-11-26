@@ -240,7 +240,7 @@ bool HAL_Board::encoderInit()
     encoderReady = true;
     encoder.installed = true;
 
-    printf("enc: spi %luHz mode3 sck=%d miso=%d mosi=%d cs=%d velwindow=%.1fms\n",
+    Serial.printf("enc: spi %luHz mode3 sck=%d miso=%d mosi=%d cs=%d velwindow=%.1fms\n",
            (unsigned long)HAL_ENC_SPI_HZ,
            HAL_PIN_ENC_SCK,
            HAL_PIN_ENC_MISO,

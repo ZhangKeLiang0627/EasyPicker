@@ -98,6 +98,10 @@ struct Data
     uint32_t sampleMaxUs = 0;
     uint32_t sampleDeferUs = 0;
     uint32_t focUs = 0;
+    uint32_t outerUs = 0;
+    float outerCmd = 0.0f;
+    float outerTarget = 0.0f;
+    float outerMeasure = 0.0f;
     uint32_t focMaxUs = 0;
     uint32_t loopUs = 0;
     uint32_t moveUs = 0;
@@ -108,6 +112,7 @@ struct Data
     uint32_t glitchCount = 0;
     uint32_t sampleOverrun = 0;
     uint32_t sampleLate = 0;
+    uint32_t sampleDiscard = 0;
     float dutyMax = 0.0f;
     float sampleWindowUs = 0.0f;
     float sampleOffsetUs = 0.0f;
@@ -203,6 +208,8 @@ public:
     virtual void powerPoll() {}
     static POWER::Data& GetPowerData() { return Get()->power; }
 
+    static void PowerAdoptRaw(uint16_t vinRaw, uint16_t tempRaw) { Get()->powerAdoptRaw(vinRaw, tempRaw); }
+    virtual void powerAdoptRaw(uint16_t vinRaw, uint16_t tempRaw) {}
     static uint16_t PowerVinRaw() { return Get()->powerVinRaw(); }
     virtual uint16_t powerVinRaw() { return 0; }
     static uint16_t PowerTempRaw() { return Get()->powerTempRaw(); }
@@ -242,16 +249,38 @@ public:
     virtual void motorSetVelocityPid(float p, float i) {}
     virtual void motorSetCurrentPid(float, float) {}
     virtual void motorHoldVoltage(float) {}
+    static void MotorSetCurrentLimit(float amps) { Get()->motorSetCurrentLimit(amps); }
+    virtual void motorSetCurrentLimit(float) {}
+    static void MotorSetVoltageLimit(float volts) { Get()->motorSetVoltageLimit(volts); }
+    virtual void motorSetVoltageLimit(float) {}
+    static void MotorSetFrictionFeedforward(float amps) { Get()->motorSetFrictionFeedforward(amps); }
+    virtual void motorSetFrictionFeedforward(float) {}
+    static float MotorFrictionFeedforward() { return Get()->motorFrictionFeedforward(); }
+    virtual float motorFrictionFeedforward() { return 0.0f; }
     static void MotorHoldDaxis(float voltage) { Get()->motorHoldDaxis(voltage); }
     virtual void motorHoldDaxis(float) {}
     static void MotorWaitValley() { Get()->motorWaitValley(); }
     virtual void motorWaitValley() {}
     static void MotorSample() { Get()->motorSample(); }
     virtual void motorSample() {}
+    static void MotorSamplePower() { Get()->motorSamplePower(); }
+    virtual void motorSamplePower() {}
     static void MotorSampleProbe(uint16_t count) { Get()->motorSampleProbe(count); }
     virtual void motorSampleProbe(uint16_t) {}
     static void MotorScanWindow(uint16_t cycles) { Get()->motorScanWindow(cycles); }
     virtual void motorScanWindow(uint16_t) {}
+    static void MotorTraceStart(uint16_t samples) { Get()->motorTraceStart(samples); }
+    virtual void motorTraceStart(uint16_t) {}
+    static void MotorTraceStride(uint16_t stride) { Get()->motorTraceStride(stride); }
+    virtual void motorTraceStride(uint16_t) {}
+    static void MotorSetVelocityWindow(uint16_t samples) { Get()->motorSetVelocityWindow(samples); }
+    virtual void motorSetVelocityWindow(uint16_t) {}
+    static void MotorSetVelocitySource(bool usePll) { Get()->motorSetVelocitySource(usePll); }
+    virtual void motorSetVelocitySource(bool) {}
+    static void MotorSetVelocityIntegralLimit(float amps) { Get()->motorSetVelocityIntegralLimit(amps); }
+    virtual void motorSetVelocityIntegralLimit(float) {}
+    static void MotorTracePoll() { Get()->motorTracePoll(); }
+    virtual void motorTracePoll() {}
     static void MotorSetSampleDelay(float us) { Get()->motorSetSampleDelay(us); }
     virtual void motorSetSampleDelay(float) {}
     static void MotorDumpPwm() { Get()->motorDumpPwm(); }

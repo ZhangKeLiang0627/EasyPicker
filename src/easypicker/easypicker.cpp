@@ -9,11 +9,8 @@
 
 namespace
 {
-    constexpr uint32_t kImuPrintIntervalMs = 200;
-    uint32_t encoderPrintIntervalMs = 500;
-    constexpr uint32_t kMotorPrintIntervalMs = 500;
-    constexpr uint32_t kCanStatusIntervalMs = 1000;
-    constexpr uint32_t kPowerPrintIntervalMs = 1000;
+    constexpr uint32_t kEncoderPrintIntervalMs = 500;
+    constexpr uint32_t kMotorPrintIntervalMs = 1000;
     constexpr uint32_t kRgbStepIntervalMs = 40;
     constexpr uint32_t kMotorEnableDelayMs = 2000;
 
@@ -21,15 +18,13 @@ namespace
     constexpr uint8_t kCmdGetVelocity = 0x22;
     constexpr uint8_t kCmdGetPosition = 0x23;
 
-    uint32_t lastImuPrintMs = 0;
+    uint32_t encoderPrintIntervalMs = kEncoderPrintIntervalMs;
     uint32_t lastEncoderPrintMs = 0;
     uint32_t lastMotorPrintMs = 0;
-    uint32_t lastCanStatusMs = 0;
-    uint32_t lastPowerPrintMs = 0;
     uint32_t lastRgbStepMs = 0;
     uint16_t rgbHue = 0;
     bool motorEnableIssued = false;
-    bool printEnabled = true;
+    bool printEnabled = false;
 
     RGB::Color hueToColor(uint16_t hue)
     {
@@ -63,7 +58,7 @@ namespace
     void printPower()
     {
         auto& power = HAL::GetPowerData();
-        printf("power: vin %.2fV (%.0fmV) | ntc %.0f ohm | %.1fC\n",
+        Serial.printf("power: vin %.2fV (%.0fmV) | ntc %.0f ohm | %.1fC\n",
                power.vinVolts,
                power.vinMillivolts,
                power.ntcOhm,
@@ -87,11 +82,11 @@ namespace
         auto& imu = HAL::GetImuData();
         if (!imu.present)
         {
-            printf("imu missing\n");
+            Serial.printf("imu missing\n");
             return;
         }
 
-        printf("acc %+6.2f %+6.2f %+6.2f | gyr %+7.2f %+7.2f %+7.2f | rpy %+7.1f %+7.1f %+7.1f | %5.1fC\n",
+        Serial.printf("acc %+6.2f %+6.2f %+6.2f | gyr %+7.2f %+7.2f %+7.2f | rpy %+7.1f %+7.1f %+7.1f | %5.1fC\n",
                imu.accelX,
                imu.accelY,
                imu.accelZ,
@@ -109,12 +104,12 @@ namespace
         const uint8_t node = static_cast<uint8_t>(frame.id >> 7);
         const uint8_t command = static_cast<uint8_t>(frame.id & 0x7F);
 
-        printf("can rx id=0x%03lX%s dlc=%u data=", (unsigned long)frame.id, frame.extended ? "(ext)" : "", frame.length);
+        Serial.printf("can rx id=0x%03lX%s dlc=%u data=", (unsigned long)frame.id, frame.extended ? "(ext)" : "", frame.length);
         for (uint8_t index = 0; index < frame.length; index++)
         {
-            printf("%02X ", frame.data[index]);
+            Serial.printf("%02X ", frame.data[index]);
         }
-        printf("| node=%u cmd=0x%02X\n", node, command);
+        Serial.printf("| node=%u cmd=0x%02X\n", node, command);
     }
 
     void printCanStatus()
@@ -122,11 +117,11 @@ namespace
         auto& stats = HAL::GetCanStats();
         if (!stats.installed)
         {
-            printf("can missing\n");
+            Serial.printf("can missing\n");
             return;
         }
 
-        printf("can %s tx=%lu rx=%lu tec=%lu rec=%lu recover=%lu\n",
+        Serial.printf("can %s tx=%lu rx=%lu tec=%lu rec=%lu recover=%lu\n",
                stats.state,
                (unsigned long)stats.txCount,
                (unsigned long)stats.rxCount,
@@ -143,7 +138,7 @@ namespace
 
         if (node != 0 && node != HAL::GetCanNodeId())
         {
-            printf("can: ignore id=0x%03lX, node %u is not ours (we are %u)\n",
+            Serial.printf("can: ignore id=0x%03lX, node %u is not ours (we are %u)\n",
                    (unsigned long)query.id,
                    node,
                    HAL::GetCanNodeId());
@@ -152,7 +147,7 @@ namespace
 
         if (command < kCmdGetCurrent || command > kCmdGetPosition)
         {
-            printf("can: ignore cmd 0x%02X, only 0x21-0x23 answered\n", command);
+            Serial.printf("can: ignore cmd 0x%02X, only 0x21-0x23 answered\n", command);
             return;
         }
 
@@ -169,19 +164,19 @@ namespace
             {
                 const float revolutions = encoder.angleDeg / 360.0f;
                 putFloat(reply.data, revolutions);
-                printf("can: reply pos %.3f rev (enc %u)\n", revolutions, encoder.rawAngle);
+                Serial.printf("can: reply pos %.3f rev (enc %u)\n", revolutions, encoder.rawAngle);
                 break;
             }
             case kCmdGetVelocity:
             {
                 const float rps = encoder.velocityRevPerSec;
                 putFloat(reply.data, rps);
-                printf("can: reply vel %.3f rev/s\n", rps);
+                Serial.printf("can: reply vel %.3f rev/s\n", rps);
                 break;
             }
             case kCmdGetCurrent:
                 putFloat(reply.data, 0.0f);
-                printf("can: reply cur 0.000 A (no sense yet)\n");
+                Serial.printf("can: reply cur 0.000 A (no sense yet)\n");
                 break;
             default:
                 return;
@@ -191,7 +186,7 @@ namespace
 
         if (!HAL::CanSend(reply))
         {
-            printf("can: reply tx failed, no ack on bus\n");
+            Serial.printf("can: reply tx failed, no ack on bus\n");
         }
     }
 #endif
@@ -201,7 +196,7 @@ namespace
         auto& motor = HAL::GetMotorData();
         if (!motor.installed)
         {
-            printf("motor: not initialized (scaffolding)\n");
+            Serial.printf("motor: not initialized (scaffolding)\n");
             return;
         }
 
@@ -212,7 +207,7 @@ namespace
                                    ? (motor.currentMax - motor.currentMin) / fabsf(motor.currentAvg) * 100.0f
                                    : 0.0f;
 
-        printf("motor: en=%d tgt=%.2f | vel avg=%+.3f min=%+.3f max=%+.3f rip=%.0f%% | foc=%.0fHz cyc=%luus\n",
+        Serial.printf("motor: en=%d tgt=%.2f | vel avg=%+.3f min=%+.3f max=%+.3f rip=%.0f%% | foc=%.0fHz cyc=%luus\n",
                motor.enabled ? 1 : 0,
                motor.target,
                motor.windowAvg,
@@ -221,7 +216,7 @@ namespace
                velRipple,
                motor.focHz,
                (unsigned long)motor.cycleMaxUs);
-        printf("motor: iq avg=%+.3f min=%+.3f max=%+.3f rip=%.0f%% | uq avg=%+.3f min=%+.3f max=%+.3f | n=%u\n",
+        Serial.printf("motor: iq avg=%+.3f min=%+.3f max=%+.3f rip=%.0f%% | uq avg=%+.3f min=%+.3f max=%+.3f | n=%u\n",
                motor.currentAvg,
                motor.currentMin,
                motor.currentMax,
@@ -238,12 +233,12 @@ namespace
         auto& motor = HAL::GetMotorData();
         if (!enc.installed)
         {
-            printf("enc: not initialized\n");
+            Serial.printf("enc: not initialized\n");
             return;
         }
 
         const float targetRev = motor.target / 6.2831853f;
-        printf("enc: deg=%7.2f | lib=%+6.3f meas=%+6.3f tgt=%+6.3f rev/s | vq=%+.3f | i=%+.2f/%+.2f/%+.2fA magnet=%d\n",
+        Serial.printf("enc: deg=%7.2f | lib=%+6.3f meas=%+6.3f tgt=%+6.3f rev/s | vq=%+.3f | i=%+.2f/%+.2f/%+.2fA magnet=%d\n",
                enc.angleDeg,
                motor.velocity / 6.2831853f,
                enc.measuredRevPerSec,
@@ -262,7 +257,10 @@ namespace
         CAN::Frame frame;
         while (HAL::CanTakeLastRx(frame))
         {
-            printCanFrame(frame);
+            if (printEnabled)
+            {
+                printCanFrame(frame);
+            }
 #if HAL_CAN_DUMMY_MOTOR
             replyDummyMotor(frame);
 #endif
@@ -343,6 +341,7 @@ namespace
             {
                 auto& motor = HAL::GetMotorData();
                 auto& enc = HAL::GetEncoderData();
+                auto& power = HAL::GetPowerData();
                 out.printf("state: enable=%d vq=%+.3f win avg=%+.3f min=%+.3f max=%+.3f deg=%7.2f\n",
                            motor.enabled ? 1 : 0,
                            motor.voltageQ,
@@ -350,8 +349,19 @@ namespace
                            motor.windowMin,
                            motor.windowMax,
                            enc.angleDeg);
+                out.printf("power: vin %.2fV (%.0fmV) ntc %.0f ohm %.1fC valid=%d\n",
+                           power.vinVolts,
+                           power.vinMillivolts,
+                           power.ntcOhm,
+                           power.temperatureC,
+                           power.valid ? 1 : 0);
                 break;
             }
+            case '#':
+                printImu();
+                printPower();
+                printCanStatus();
+                break;
             case 'e':
             case 'E':
                 HAL::MotorSetEnabled(value != 0.0f);
@@ -405,6 +415,52 @@ namespace
                 HAL::MotorResetController();
                 out.print("tune: reset ok\n");
                 break;
+            case '=':
+                HAL::MotorSetVelocityIntegralLimit(value);
+                break;
+            case '^':
+                HAL::MotorSetVelocitySource(value != 0.0f);
+                break;
+            case '&':
+                HAL::MotorTraceStride(value < 1.0f ? 1 : static_cast<uint16_t>(value));
+                break;
+            case '*':
+                HAL::MotorSetVelocityWindow(value < 2.0f ? 2 : static_cast<uint16_t>(value));
+                break;
+            case '~':
+                HAL::MotorSetFrictionFeedforward(value);
+                break;
+            case '@':
+                HAL::MotorTraceStart(value < 1.0f ? 0 : static_cast<uint16_t>(value));
+                break;
+            case '!':
+                HAL::MotorSetCurrentLimit(value);
+                break;
+            case '>':
+                HAL::MotorSetVoltageLimit(value);
+                break;
+            case '$':
+                if (value > 0.0f && HAL::PowerCalibrateVin(value))
+                {
+                    auto& power = HAL::GetPowerData();
+                    out.printf("tune: vin cal %.2fV -> now %.2fV\n", value, power.vinVolts);
+                }
+                else
+                {
+                    out.print("tune: vin cal failed, need samples first\n");
+                }
+                break;
+            case '%':
+                if (HAL::PowerCalibrateTemp(value))
+                {
+                    auto& power = HAL::GetPowerData();
+                    out.printf("tune: temp cal %.1fC -> now %.1fC\n", value, power.temperatureC);
+                }
+                else
+                {
+                    out.print("tune: temp cal failed, need samples first\n");
+                }
+                break;
             case 'c':
             case 'C':
                 HAL::MotorSetTorqueCurrent(value != 0.0f);
@@ -435,7 +491,7 @@ namespace
                            motor.target,
                            motor.voltageQ,
                            motor.voltageD);
-                out.printf("tim: cycle=%lu/%luus sample=%lu/%luus foc=%lu/%luus enc=%lu | sync spin=%lu/%lu miss=%lu ovr=%lu late=%lu rej=%lu\n",
+                out.printf("tim: cycle=%lu/%luus sample=%lu/%luus foc=%lu/%luus enc=%lu | sync spin=%lu/%lu miss=%lu ovr=%lu drop=%lu rej=%lu\n",
                            (unsigned long)motor.cycleUs,
                            (unsigned long)motor.cycleMaxUs,
                            (unsigned long)motor.sampleUs,
@@ -447,8 +503,20 @@ namespace
                            (unsigned long)motor.tepSpinsMax,
                            (unsigned long)motor.tepMiss,
                            (unsigned long)motor.sampleOverrun,
-                           (unsigned long)motor.sampleLate,
+                           (unsigned long)motor.sampleDiscard,
                            (unsigned long)motor.glitchCount);
+                out.printf("outer: %dHz move=%luus cmd=%+.3f tgt=%+.3f meas=%+.3f\n",
+                           HAL_MOTOR_PWM_FREQUENCY / HAL_FOC_OUTER_DIVIDER,
+                           (unsigned long)motor.outerUs,
+                           motor.outerCmd,
+                           motor.outerTarget,
+                           motor.outerMeasure);
+                out.printf("loop: kp=%.4f ki=%.3f ff=%.3fA ilim=%.2f ulim=%.2f\n",
+                           HAL::MotorVelocityP(),
+                           HAL::MotorVelocityI(),
+                           HAL::MotorFrictionFeedforward(),
+                           HAL_MOTOR_CURRENT_LIMIT,
+                           HAL_MOTOR_VOLTAGE_LIMIT);
                 out.printf("win: duty=%.2f window=%.1fus aim=%.1f start=%lu\n",
                            motor.dutyMax,
                            motor.sampleWindowUs,
@@ -461,6 +529,8 @@ namespace
             case 'H':
                 out.print("cmds: p<i> i<i> f<lpf> v<rev/s> t<rad/s> x<ddeg> n<amps> k<p_ang> e<0|1>\n");
                 out.print("      j<ip> l<ii> u<uq> w<ud> b<pllbw> g<ms> y<pts> z<pwm> o<scan> a<delayus> r<reset> c<cur> m d s q<0|1> ?\n");
+                out.print("      $<volts> vin cal | %<celsius> temp cal | #<imu+power+can dump>\n");
+                out.print("      !<amps> current limit | ><volts> voltage limit | @<n> trace | ~<amps> friction ff | &<stride> *<win> ^<0|1> velsrc\n");
                 break;
             default:
                 out.printf("unknown: %s\n", line);
@@ -503,50 +573,32 @@ void EASYPICKER::Setup()
 void EASYPICKER::Loop()
 {
     HAL::ImuUpdate();
-#if HAL_POWER_POLL
-    HAL::PowerPoll();
-#endif
     pollCan();
     pollSerialTuning();
+    HAL::MotorTracePoll();
 
     uint32_t now = HAL::Millis();
 
+#if HAL_MOTOR_AUTO_ENABLE
     if (!motorEnableIssued && now >= kMotorEnableDelayMs)
     {
         motorEnableIssued = true;
         HAL::MotorEnable();
     }
+#endif
 
     if (printEnabled)
     {
-        if (now - lastEncoderPrintMs >= encoderPrintIntervalMs)
+        if (now - lastEncoderPrintMs >= kEncoderPrintIntervalMs)
         {
             lastEncoderPrintMs = now;
             printEncoder();
-        }
-
-        if (now - lastImuPrintMs >= kImuPrintIntervalMs)
-        {
-            lastImuPrintMs = now;
-            printImu();
         }
 
         if (now - lastMotorPrintMs >= kMotorPrintIntervalMs)
         {
             lastMotorPrintMs = now;
             printMotor();
-        }
-
-        if (now - lastPowerPrintMs >= kPowerPrintIntervalMs)
-        {
-            lastPowerPrintMs = now;
-            printPower();
-        }
-
-        if (now - lastCanStatusMs >= kCanStatusIntervalMs)
-        {
-            lastCanStatusMs = now;
-            printCanStatus();
         }
     }
 

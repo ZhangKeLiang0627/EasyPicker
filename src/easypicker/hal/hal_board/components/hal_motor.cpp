@@ -14,38 +14,7 @@
 
 namespace
 {
-    class FastBLDCDriver3PWM : public BLDCDriver3PWM
-    {
-    public:
-        FastBLDCDriver3PWM(int pinA, int pinB, int pinC) : BLDCDriver3PWM(pinA, pinB, pinC) {}
-
-        void setPwm(float Ua, float Ub, float Uc) override
-        {
-            Ua = _constrain(Ua, 0.0f, voltage_limit);
-            Ub = _constrain(Ub, 0.0f, voltage_limit);
-            Uc = _constrain(Uc, 0.0f, voltage_limit);
-
-            dc_a = _constrain(Ua / voltage_power_supply, 0.0f, 1.0f);
-            dc_b = _constrain(Ub / voltage_power_supply, 0.0f, 1.0f);
-            dc_c = _constrain(Uc / voltage_power_supply, 0.0f, 1.0f);
-
-            if (compareFullScale == 0)
-            {
-                BLDCDriver3PWM::setPwm(Ua, Ub, Uc);
-                return;
-            }
-
-            const float scale = static_cast<float>(compareFullScale);
-            REG_WRITE(MCPWM_GEN0_TSTMP_A_REG(mcpwmUnit), static_cast<uint32_t>(dc_a * scale + 0.5f));
-            REG_WRITE(MCPWM_GEN1_TSTMP_A_REG(mcpwmUnit), static_cast<uint32_t>(dc_b * scale + 0.5f));
-            REG_WRITE(MCPWM_GEN2_TSTMP_A_REG(mcpwmUnit), static_cast<uint32_t>(dc_c * scale + 0.5f));
-        }
-
-        uint32_t compareFullScale = 0;
-        int mcpwmUnit = 0;
-    };
-
-    FastBLDCDriver3PWM pwmDriver(HAL_PIN_MOTOR_PWMA, HAL_PIN_MOTOR_PWMB, HAL_PIN_MOTOR_PWMC);
+    BLDCDriver3PWM pwmDriver(HAL_PIN_MOTOR_PWMA, HAL_PIN_MOTOR_PWMB, HAL_PIN_MOTOR_PWMC);
     BLDCMotor bldcMotor(HAL_MOTOR_POLE_PAIRS);
 
 #if HAL_MOTOR_CURRENT_SENSE
@@ -65,7 +34,10 @@ namespace
     const uint8_t phasePads[kPhaseCount] = {HAL_PIN_MOTOR_SOA, HAL_PIN_MOTOR_SOB};
 
     uint8_t phaseChannels[kPhaseCount] = {0, 0};
+    uint8_t vbusChannel = 0xFF;
+    uint8_t tempChannel = 0xFF;
     volatile uint16_t phaseRaw[kPhaseCount] = {0, 0};
+    uint16_t phaseHeldRaw[kPhaseCount] = {0, 0};
     volatile uint32_t samplerTimeouts = 0;
     volatile uint32_t isrSamples = 0;
     volatile bool samplerFault = false;
@@ -84,6 +56,200 @@ namespace
     uint16_t probeRaw[HAL_MOTOR_PROBE_MAX] = {0};
     uint16_t probeGapUs[HAL_MOTOR_PROBE_MAX] = {0};
 #endif
+
+    constexpr uint16_t kTraceMax = 1024;
+    uint16_t traceStride = 10;
+
+    struct TraceSample
+    {
+        uint16_t degreeCenti;
+        int16_t velocityCenti;
+        int16_t currentMilli;
+        int16_t commandMilli;
+    };
+
+    TraceSample traceBuf[kTraceMax];
+    volatile uint16_t traceCount = 0;
+    volatile uint16_t traceLimit = 0;
+    volatile bool traceActive = false;
+    volatile bool traceReady = false;
+    uint16_t traceStrideCount = 0;
+
+    float voltageLimitNow = HAL_MOTOR_VOLTAGE_LIMIT;
+    float currentLimitNow = HAL_MOTOR_CURRENT_LIMIT;
+
+    float torqueVoltageLimit()
+    {
+        return HAL_MOTOR_TORQUE_VOLTAGE_LIMIT < voltageLimitNow ? HAL_MOTOR_TORQUE_VOLTAGE_LIMIT : voltageLimitNow;
+    }
+
+    enum class OuterLoop
+    {
+        none = 0,
+        velocity,
+        angle,
+    };
+
+    struct LoopState
+    {
+        float integral = 0.0f;
+        float target = 0.0f;
+        float measure = 0.0f;
+        float output = 0.0f;
+    };
+
+    OuterLoop outerLoop = OuterLoop::none;
+    LoopState velocityLoop;
+    LoopState angleLoop;
+    float velocityKp = HAL_MOTOR_VEL_PID_P;
+    float velocityKi = HAL_MOTOR_VEL_PID_I;
+    float angleKp = HAL_MOTOR_ANGLE_PID_P;
+    float frictionFeedforward = HAL_MOTOR_FRICTION_FF_A;
+    float velocityIntegralLimit = HAL_MOTOR_VEL_INTEGRAL_LIMIT;
+    float stictionKick = HAL_MOTOR_STICTION_KICK_A;
+
+    float clampSymmetric(float value, float limit)
+    {
+        if (value > limit)
+        {
+            return limit;
+        }
+        if (value < -limit)
+        {
+            return -limit;
+        }
+        return value;
+    }
+
+    void resetOuterLoops()
+    {
+        velocityLoop = LoopState();
+        angleLoop = LoopState();
+    }
+
+    float stepVelocityLoop(float dtSeconds)
+    {
+        const float error = velocityLoop.target - velocityLoop.measure;
+        const float feedforward = fabsf(velocityLoop.target) > 0.05f
+                                      ? (velocityLoop.target > 0.0f ? frictionFeedforward : -frictionFeedforward)
+                                      : 0.0f;
+
+        float integral = velocityLoop.integral + velocityKi * error * dtSeconds;
+        integral = clampSymmetric(integral, velocityIntegralLimit);
+
+        float command = velocityKp * error + integral + feedforward;
+
+        const bool pushingHarder = (command * error) > 0.0f;
+        const bool saturated = fabsf(command) >= currentLimitNow;
+        if (saturated && pushingHarder)
+        {
+            integral = velocityLoop.integral;
+            command = clampSymmetric(velocityKp * error + integral + feedforward, currentLimitNow);
+        }
+        velocityLoop.integral = integral;
+
+        if (fabsf(velocityLoop.target) > HAL_MOTOR_STICTION_SPEED &&
+            fabsf(velocityLoop.measure) < HAL_MOTOR_STICTION_SPEED * 0.5f)
+        {
+            const float kick = velocityLoop.target > 0.0f ? stictionKick : -stictionKick;
+            if (fabsf(command) < fabsf(kick))
+            {
+                command = kick;
+            }
+        }
+
+        velocityLoop.output = clampSymmetric(command, currentLimitNow);
+        return velocityLoop.output;
+    }
+
+    uint8_t velocityWindow = 8;
+    bool usePllVelocity = false;
+    float velocityFeedbackTf = HAL_MOTOR_VEL_LPF_TF;
+    float velocityFeedbackFiltered = 0.0f;
+    constexpr float kDegToRad = 0.01745329251f;
+
+    constexpr uint8_t kVelocityWindowMax = 32;
+    float velocityAngleHist[kVelocityWindowMax];
+    uint32_t velocityTimeHist[kVelocityWindowMax];
+    uint8_t velocityIndex = 0;
+    bool velocityPrimed = false;
+    float unwrappedAngle = 0.0f;
+    float lastRawAngle = 0.0f;
+    float measuredVelocity = 0.0f;
+
+    void primeVelocityEstimator()
+    {
+        const float raw = HAL::GetEncoderData().angleDeg * kDegToRad;
+        lastRawAngle = raw;
+        unwrappedAngle = raw;
+        const uint32_t nowUs = micros();
+        for (uint8_t index = 0; index < kVelocityWindowMax; index++)
+        {
+            velocityAngleHist[index] = raw;
+            velocityTimeHist[index] = nowUs;
+        }
+        velocityIndex = 0;
+        velocityPrimed = true;
+        measuredVelocity = 0.0f;
+    }
+
+    void updateVelocityEstimate()
+    {
+        if (!velocityPrimed)
+        {
+            primeVelocityEstimator();
+            return;
+        }
+
+        const float raw = HAL::GetEncoderData().angleDeg * kDegToRad;
+        float delta = raw - lastRawAngle;
+        if (delta > 3.14159265f)
+        {
+            delta -= 6.28318531f;
+        }
+        else if (delta < -3.14159265f)
+        {
+            delta += 6.28318531f;
+        }
+        lastRawAngle = raw;
+        unwrappedAngle += delta;
+
+        const uint32_t nowUs = micros();
+        velocityAngleHist[velocityIndex] = unwrappedAngle;
+        velocityTimeHist[velocityIndex] = nowUs;
+        velocityIndex = static_cast<uint8_t>((velocityIndex + 1u) % velocityWindow);
+
+        const uint32_t elapsedUs = nowUs - velocityTimeHist[velocityIndex];
+        if (elapsedUs >= 2000u)
+        {
+            measuredVelocity = (unwrappedAngle - velocityAngleHist[velocityIndex]) * 1000000.0f / static_cast<float>(elapsedUs);
+        }
+    }
+
+    float stepOuterLoop(float dtSeconds)
+    {
+        float raw = usePllVelocity ? bldcMotor.shaft_velocity : measuredVelocity;
+        if (velocityFeedbackTf > 0.0f)
+        {
+            const float alpha = velocityFeedbackTf / (velocityFeedbackTf + dtSeconds);
+            velocityFeedbackFiltered = alpha * velocityFeedbackFiltered + (1.0f - alpha) * raw;
+            raw = velocityFeedbackFiltered;
+        }
+        velocityLoop.measure = raw;
+
+        if (outerLoop == OuterLoop::angle)
+        {
+            const float error = angleLoop.target - unwrappedAngle;
+            const float magnitude = fabsf(error);
+            const float profile = sqrtf(2.0f * HAL_MOTOR_ANGLE_DECEL * magnitude);
+            const float limited = profile < angleKp * magnitude ? profile : angleKp * magnitude;
+            const float capped = limited < HAL_MOTOR_ANGLE_PID_LIMIT ? limited : HAL_MOTOR_ANGLE_PID_LIMIT;
+            angleLoop.output = error >= 0.0f ? capped : -capped;
+            velocityLoop.target = angleLoop.output;
+        }
+
+        return stepVelocityLoop(dtSeconds);
+    }
 
     uint32_t sampleDelayUs = HAL_MOTOR_CS_SAMPLE_DELAY_US;
     volatile uint32_t valleyMarkUs = 0;
@@ -155,12 +321,12 @@ namespace
         return value;
     }
 
-    uint16_t readChannelRaw(uint8_t index)
+    uint16_t readAdcChannel(uint8_t channel)
     {
         if (sarDirect)
         {
             sarEnsureRtc();
-            const uint16_t raw = sarConvert(phaseChannels[index]);
+            const uint16_t raw = sarConvert(channel);
             if (raw == kAdcTimeout || raw > kAdcFullScale)
             {
                 return kAdcTimeout;
@@ -168,12 +334,25 @@ namespace
             return raw;
         }
 
-        const int raw = adc1_get_raw(static_cast<adc1_channel_t>(phaseChannels[index]));
+        const int raw = adc1_get_raw(static_cast<adc1_channel_t>(channel));
         if (raw < 0 || raw > kAdcFullScale)
         {
             return kAdcTimeout;
         }
         return static_cast<uint16_t>(raw);
+    }
+
+    uint16_t readChannelRaw(uint8_t index)
+    {
+        return readAdcChannel(phaseChannels[index]);
+    }
+
+    void samplerHoldPrevious()
+    {
+        for (uint8_t index = 0; index < kPhaseCount; index++)
+        {
+            phaseRaw[index] = phaseHeldRaw[index];
+        }
     }
 
     void samplerPollAndRead()
@@ -199,6 +378,7 @@ namespace
             }
 
             phaseRaw[index] = raw;
+            phaseHeldRaw[index] = raw;
         }
     }
 
@@ -278,11 +458,39 @@ namespace
             adc1_config_channel_atten(static_cast<adc1_channel_t>(channel), ADC_ATTEN_DB_11);
         }
 
+        const int vbus = digitalPinToAnalogChannel(HAL_PIN_VBUS_ADC);
+        const int temp = digitalPinToAnalogChannel(HAL_PIN_TEMP_ADC);
+        if (vbus >= 0 && vbus <= 9)
+        {
+            vbusChannel = static_cast<uint8_t>(vbus);
+            pinMode(HAL_PIN_VBUS_ADC, ANALOG);
+            adc1_config_channel_atten(static_cast<adc1_channel_t>(vbus), ADC_ATTEN_DB_11);
+        }
+        if (temp >= 0 && temp <= 9)
+        {
+            tempChannel = static_cast<uint8_t>(temp);
+            pinMode(HAL_PIN_TEMP_ADC, ANALOG);
+            adc1_config_channel_atten(static_cast<adc1_channel_t>(temp), ADC_ATTEN_DB_11);
+        }
+
         SET_PERI_REG_MASK(SENS_SAR_MEAS1_MUX_REG, SENS_SAR1_DIG_FORCE);
         sarBeginRtc();
         sarDirect = HAL_MOTOR_CS_SAR_DIRECT != 0;
         return true;
     }
+
+    void samplerReadPower()
+    {
+        if (!samplerReady || vbusChannel == 0xFF || tempChannel == 0xFF)
+        {
+            return;
+        }
+
+        const uint16_t vinRaw = readAdcChannel(vbusChannel);
+        const uint16_t tempRaw = readAdcChannel(tempChannel);
+        HAL::PowerAdoptRaw(vinRaw, tempRaw);
+    }
+
 
     void samplerValidatePaths()
     {
@@ -290,7 +498,7 @@ namespace
         {
             const int digital = adc1_get_raw(static_cast<adc1_channel_t>(phaseChannels[index]));
             const uint16_t rtc = sarConvert(phaseChannels[index]);
-            printf("motor: adc ch%u digital %d rtc %u use %s\n",
+            Serial.printf("motor: adc ch%u digital %d rtc %u use %s\n",
                    phaseChannels[index],
                    digital,
                    rtc,
@@ -335,15 +543,9 @@ namespace
         pwmDriver.setPwm(halfSupply, halfSupply, halfSupply);
         const uint32_t compareAtHalf = REG_READ(MCPWM_GEN0_TSTMP_A_REG(samplerUnitIndex));
         const uint32_t timerPeriod = samplerDev->timer[0].timer_cfg0.timer_period;
-        if (compareAtHalf > 0)
-        {
-            pwmDriver.mcpwmUnit = samplerUnitIndex;
-            pwmDriver.compareFullScale = compareAtHalf * 2u;
-        }
-        printf("motor: pwm compare %lu at duty 0.50, timer period %lu -> fast path scale %lu\n",
-               static_cast<unsigned long>(compareAtHalf),
-               static_cast<unsigned long>(timerPeriod),
-               static_cast<unsigned long>(pwmDriver.compareFullScale));
+        Serial.printf("motor: pwm compare %lu at duty 0.50, timer period %lu\n",
+                      static_cast<unsigned long>(compareAtHalf),
+                      static_cast<unsigned long>(timerPeriod));
 
 #if HAL_FOC_SYNC_ISR && !HAL_FOC_TEP_POLL
         const esp_err_t isrResult = mcpwm_isr_register(driverParams->mcpwm_unit,
@@ -354,16 +556,16 @@ namespace
         if (isrResult == ESP_OK)
         {
             samplerDev->int_ena.timer0_tep_int_ena = 1;
-            printf("motor: tep isr ok, hw sync %dHz\n", HAL_MOTOR_PWM_FREQUENCY / HAL_FOC_TEP_DIVIDER);
+            Serial.printf("motor: tep isr ok, hw sync %dHz\n", HAL_MOTOR_PWM_FREQUENCY / HAL_FOC_TEP_DIVIDER);
         }
         else
         {
-            printf("motor: tep isr %d, using counter-aligned pacing at %dHz\n",
+            Serial.printf("motor: tep isr %d, using counter-aligned pacing at %dHz\n",
                    static_cast<int>(isrResult),
                    HAL_MOTOR_PWM_FREQUENCY / HAL_FOC_TEP_DIVIDER);
         }
 #else
-        printf("motor: valley poll sync %dHz, tep isr off\n", HAL_MOTOR_PWM_FREQUENCY / HAL_FOC_TEP_DIVIDER);
+        Serial.printf("motor: valley poll sync %dHz, tep isr off\n", HAL_MOTOR_PWM_FREQUENCY / HAL_FOC_TEP_DIVIDER);
 #endif
         samplerReady = true;
     }
@@ -374,7 +576,7 @@ namespace
         static const float testVolts[] = {0.10f, 0.20f, 0.30f, 0.50f, 0.80f};
         const float expectedPerVolt = 1.0f / HAL_MOTOR_PHASE_RESISTANCE;
 
-        printf("cs selftest: d-axis only, expect id=Uq/Rs=%.3f A/V (Rs=%.2f)\n",
+        Serial.printf("cs selftest: d-axis only, expect id=Uq/Rs=%.3f A/V (Rs=%.2f)\n",
                expectedPerVolt,
                HAL_MOTOR_PHASE_RESISTANCE);
 
@@ -406,7 +608,7 @@ namespace
             const float ampsC = -(ampsA + ampsB);
             const float expected = volts * expectedPerVolt;
 
-            printf("cs selftest: ud=%.2fV id=%+.3f iq=%+.3f | A=%+.3f B=%+.3f C=%+.3f | expect %.3f A | err %+.0f%%\n",
+            Serial.printf("cs selftest: ud=%.2fV id=%+.3f iq=%+.3f | A=%+.3f B=%+.3f C=%+.3f | expect %.3f A | err %+.0f%%\n",
                    volts,
                    ampsD,
                    ampsQ,
@@ -415,7 +617,7 @@ namespace
                    ampsC,
                    expected,
                    expected != 0.0f ? (ampsD - expected) / expected * 100.0f : 0.0f);
-            printf("cs selftest:   raw %u/%u (offset %.0f/%.0f mV) to=%lu angle=%.2f\n",
+            Serial.printf("cs selftest:   raw %u/%u (offset %.0f/%.0f mV) to=%lu angle=%.2f\n",
                    phaseRaw[0],
                    phaseRaw[1],
                    phaseOffsetMv[0],
@@ -426,7 +628,7 @@ namespace
 
         bldcMotor.setPhaseVoltage(0.0f, 0.0f, bldcMotor.electricalAngle());
         delay(20);
-        printf("cs selftest: done\n");
+        Serial.printf("cs selftest: done\n");
     }
 #endif
 #endif
@@ -447,6 +649,7 @@ namespace
     uint32_t cycleMaxUs = 0;
     uint32_t focCycleCount = 0;
     uint32_t focWindowMs = 0;
+    uint32_t outerDividerCount = 0;
 
 #if HAL_MOTOR_STALL_TEST
     uint32_t stallTestStartMs = 0;
@@ -519,8 +722,8 @@ bool HAL_Board::motorInit()
     motor.mode = activeMode;
 
 #if !HAL_MOTOR_ENABLE
-    printf("motor: scaffolding only, HAL_MOTOR_ENABLE=0, driver stays asleep\n");
-    printf("motor: planned %d pole pairs, %.1fV supply, %dHz pwm, phases %d/%d/%d\n",
+    Serial.printf("motor: scaffolding only, HAL_MOTOR_ENABLE=0, driver stays asleep\n");
+    Serial.printf("motor: planned %d pole pairs, %.1fV supply, %dHz pwm, phases %d/%d/%d\n",
            HAL_MOTOR_POLE_PAIRS,
            HAL_MOTOR_VOLTAGE_SUPPLY,
            HAL_MOTOR_PWM_FREQUENCY,
@@ -534,12 +737,12 @@ bool HAL_Board::motorInit()
     pwmDriver.pwm_frequency = HAL_MOTOR_PWM_FREQUENCY;
     if (!pwmDriver.init())
     {
-        printf("motor: driver init failed\n");
+        Serial.printf("motor: driver init failed\n");
         return false;
     }
 
     bldcMotor.linkDriver(&pwmDriver);
-    bldcMotor.voltage_limit = HAL_MOTOR_VOLTAGE_LIMIT;
+    bldcMotor.voltage_limit = voltageLimitNow;
     bldcMotor.velocity_limit = HAL_MOTOR_VELOCITY_LIMIT;
     bldcMotor.phase_resistance = HAL_MOTOR_PHASE_RESISTANCE;
     bldcMotor.KV_rating = HAL_MOTOR_KV;
@@ -550,7 +753,7 @@ bool HAL_Board::motorInit()
     Sensor* sensor = HAL::EncoderSensorPtr();
     if (sensor == nullptr)
     {
-        printf("motor: encoder not ready, staying open loop\n");
+        Serial.printf("motor: encoder not ready, staying open loop\n");
     }
     else
     {
@@ -563,7 +766,7 @@ bool HAL_Board::motorInit()
         bldcMotor.P_angle.P = HAL_MOTOR_ANGLE_PID_P;
         bldcMotor.P_angle.limit = HAL_MOTOR_ANGLE_PID_LIMIT;
         bldcMotor.LPF_angle.Tf = HAL_MOTOR_ANGLE_LPF_TF;
-        printf("motor: sensor linked, vel PID P=%.3f I=%.2f ramp=%.0f limit=%.2fV lpf=%.3f\n",
+        Serial.printf("motor: sensor linked, vel PID P=%.3f I=%.2f ramp=%.0f limit=%.2fV lpf=%.3f\n",
                HAL_MOTOR_VEL_PID_P,
                HAL_MOTOR_VEL_PID_I,
                HAL_MOTOR_VEL_PID_RAMP,
@@ -581,20 +784,20 @@ bool HAL_Board::motorInit()
         bldcMotor.linkCurrentSense(&phaseCurrentSampler);
         bldcMotor.current_limit = HAL_MOTOR_CURRENT_LIMIT;
         motor.currentSenseReady = true;
-        printf("motor: sampler ready %.1f mV/A | offset %.0f/%.0f mV | ch %u/%u | carrier %dHz\n",
+        Serial.printf("motor: sampler ready %.1f mV/A | offset %.0f/%.0f mV | ch %u/%u | carrier %dHz\n",
                HAL_MOTOR_CS_MV_PER_AMP,
                phaseOffsetMv[0],
                phaseOffsetMv[1],
                phaseChannels[0],
                phaseChannels[1],
                HAL_MOTOR_PWM_FREQUENCY);
-        printf("motor: low-side window %.1fus at duty 0.5, sampling from valley + duty*T/2 + %.1fus\n",
+        Serial.printf("motor: low-side window %.1fus at duty 0.5, sampling from valley + duty*T/2 + %.1fus\n",
                lowSideWindowUs(0.5f),
                HAL_MOTOR_CS_BLANKING_US);
 
         if (phaseOffsetMv[0] < 100.0f || phaseOffsetMv[1] < 100.0f)
         {
-            printf("motor: ADC DEAD, offset near zero - raw probe %u/%u, to=%lu\n",
+            Serial.printf("motor: ADC DEAD, offset near zero - raw probe %u/%u, to=%lu\n",
                    phaseRaw[0],
                    phaseRaw[1],
                    (unsigned long)samplerTimeouts);
@@ -602,7 +805,7 @@ bool HAL_Board::motorInit()
     }
     else
     {
-        printf("motor: sampler attach failed, current mode unavailable\n");
+        Serial.printf("motor: sampler attach failed, current mode unavailable\n");
     }
 #endif
 
@@ -617,7 +820,7 @@ bool HAL_Board::motorInit()
     motorSetTorqueCurrent(true);
 #endif
 
-    printf("motor ready: %s, %d pole pairs, Rs %.2f ohm, KV %.0f, Ilim %.2fA, Ulim %.1fV\n",
+    Serial.printf("motor ready: %s, %d pole pairs, Rs %.2f ohm, KV %.0f, Ilim %.2fA, Ulim %.1fV\n",
            modeName(activeMode),
            HAL_MOTOR_POLE_PAIRS,
            HAL_MOTOR_PHASE_RESISTANCE,
@@ -632,7 +835,7 @@ void HAL_Board::motorEnable()
 {
     if (!initialized)
     {
-        printf("motor: not initialized, enable ignored\n");
+        Serial.printf("motor: not initialized, enable ignored\n");
         return;
     }
 
@@ -649,7 +852,7 @@ void HAL_Board::motorEnable()
         const float beforeA = phaseOffsetMv[0];
         const float beforeB = phaseOffsetMv[1];
         samplerCalibrateOffsets();
-        printf("motor: offsets %.0f/%.0f -> %.0f/%.0f mV (driver awake)\n",
+        Serial.printf("motor: offsets %.0f/%.0f -> %.0f/%.0f mV (driver awake)\n",
                beforeA,
                beforeB,
                phaseOffsetMv[0],
@@ -660,7 +863,7 @@ void HAL_Board::motorEnable()
 #if HAL_MOTOR_CLOSED_LOOP
     if (bldcMotor.sensor != nullptr)
     {
-        printf("motor: aligning sensor at %.1fV, %d pole pairs\n",
+        Serial.printf("motor: aligning sensor at %.1fV, %d pole pairs\n",
                HAL_MOTOR_ALIGN_VOLTAGE,
                HAL_MOTOR_POLE_PAIRS);
 
@@ -673,20 +876,20 @@ void HAL_Board::motorEnable()
         bldcMotor.voltage_limit = runLimit;
         motor.focReady = alignResult != 0;
 
-        printf("motor: initFOC -> %d (%s), zero_elec=%.3f rad, dir=%d\n",
+        Serial.printf("motor: initFOC -> %d (%s), zero_elec=%.3f rad, dir=%d\n",
                alignResult,
                motor.focReady ? "ok" : "failed",
                bldcMotor.zero_electric_angle,
                static_cast<int>(bldcMotor.sensor_direction));
         if (!motor.focReady)
         {
-            printf("motor: alignment failed, staying disabled\n");
+            Serial.printf("motor: alignment failed, staying disabled\n");
             bldcMotor.disable();
             setDriverSleep(true);
             HAL::FocTaskResume();
             return;
         }
-        printf("motor: run voltage limit %.2fV\n", runLimit);
+        Serial.printf("motor: run voltage limit %.2fV\n", runLimit);
     }
 #endif
 
@@ -716,7 +919,7 @@ void HAL_Board::motorEnable()
 
     motor.enabled = true;
     HAL::FocTaskResume();
-    printf("motor: enabled, ramping to %.2f rad/s over %.1fs\n",
+    Serial.printf("motor: enabled, ramping to %.2f rad/s over %.1fs\n",
            HAL_MOTOR_CONTROL_TARGET,
            HAL_MOTOR_RAMP_SECONDS);
 }
@@ -731,7 +934,7 @@ void HAL_Board::motorDisable()
     bldcMotor.disable();
     motor.enabled = false;
     setDriverSleep(true);
-    printf("motor: disabled, driver asleep\n");
+    Serial.printf("motor: disabled, driver asleep\n");
 }
 
 void HAL_Board::motorUpdate()
@@ -777,7 +980,7 @@ void HAL_Board::motorUpdate()
     if (shouldStall != stallActive)
     {
         stallActive = shouldStall;
-        printf("stall test: %s at %lums\n", shouldStall ? "STALL" : "RELEASE", (unsigned long)elapsedMs);
+        Serial.printf("stall test: %s at %lums\n", shouldStall ? "STALL" : "RELEASE", (unsigned long)elapsedMs);
     }
 
     if (stallActive)
@@ -805,7 +1008,22 @@ void HAL_Board::motorUpdate()
 
     const uint32_t focStartUs = micros();
     bldcMotor.loopFOC();
-    bldcMotor.move();
+    ++outerDividerCount;
+    if (outerDividerCount >= HAL_FOC_OUTER_DIVIDER)
+    {
+        outerDividerCount = 0;
+        updateVelocityEstimate();
+        bldcMotor.move();
+        if (outerLoop != OuterLoop::none)
+        {
+            const float dtSeconds = static_cast<float>(HAL_FOC_OUTER_DIVIDER) / static_cast<float>(HAL_MOTOR_PWM_FREQUENCY);
+            bldcMotor.target = stepOuterLoop(dtSeconds);
+            motor.outerCmd = velocityLoop.output;
+            motor.outerTarget = velocityLoop.target;
+            motor.outerMeasure = velocityLoop.measure;
+        }
+        motor.outerUs = micros() - focStartUs;
+    }
     motor.focUs = micros() - focStartUs;
     if (motor.focUs > motor.focMaxUs)
     {
@@ -897,6 +1115,27 @@ void HAL_Board::motorUpdate()
         velocityWindowStartMs = nowMs;
     }
 
+    if (traceActive)
+    {
+        if (++traceStrideCount >= traceStride)
+        {
+            traceStrideCount = 0;
+            const uint16_t slot = traceCount;
+            if (slot < kTraceMax)
+            {
+                traceBuf[slot].degreeCenti = static_cast<uint16_t>(HAL::GetEncoderData().angleDeg * 100.0f);
+                traceBuf[slot].velocityCenti = static_cast<int16_t>(velocityLoop.measure * 100.0f);
+                traceBuf[slot].currentMilli = static_cast<int16_t>(motor.currentQ * 1000.0f);
+                traceBuf[slot].commandMilli = static_cast<int16_t>(bldcMotor.current_sp * 1000.0f);
+                traceCount = slot + 1;
+            }
+            if (traceCount >= traceLimit)
+            {
+                traceActive = false;
+                traceReady = true;
+            }
+        }
+    }
 }
 
 void HAL_Board::motorSetMode(MOTOR::Mode mode)
@@ -910,9 +1149,9 @@ void HAL_Board::motorSetMode(MOTOR::Mode mode)
     }
 
     bldcMotor.controller = toSimpleFocMode(mode);
-    bldcMotor.voltage_limit = mode == MOTOR::Mode::torqueVoltage ? HAL_MOTOR_TORQUE_VOLTAGE_LIMIT
-                                                                 : HAL_MOTOR_VOLTAGE_LIMIT;
-    printf("motor: mode -> %s\n", modeName(mode));
+    bldcMotor.voltage_limit = mode == MOTOR::Mode::torqueVoltage ? torqueVoltageLimit()
+                                                                 : voltageLimitNow;
+    Serial.printf("motor: mode -> %s\n", modeName(mode));
 }
 
 void HAL_Board::motorSetTarget(float target)
@@ -920,14 +1159,29 @@ void HAL_Board::motorSetTarget(float target)
     motor.target = target;
     if (initialized)
     {
-        bldcMotor.voltage_limit = HAL_MOTOR_VOLTAGE_LIMIT;
-        bldcMotor.controller = MotionControlType::velocity;
+        HAL::FocTaskPause();
+        bldcMotor.voltage_limit = voltageLimitNow;
         activeMode = MOTOR::Mode::velocity;
         motor.mode = activeMode;
         holdUdActive = false;
         holdUqActive = false;
-        bldcMotor.target = target;
         rampComplete = true;
+
+        if (torqueCurrentEnabled)
+        {
+            bldcMotor.controller = MotionControlType::torque;
+            bldcMotor.torque_controller = TorqueControlType::foc_current;
+            velocityLoop.target = target;
+            velocityLoop.integral = 0.0f;
+            outerLoop = OuterLoop::velocity;
+        }
+        else
+        {
+            bldcMotor.controller = MotionControlType::velocity;
+            outerLoop = OuterLoop::none;
+            bldcMotor.target = target;
+        }
+        HAL::FocTaskResume();
     }
 }
 
@@ -937,13 +1191,13 @@ void HAL_Board::motorHoldVoltage(float voltage)
     holdUdActive = false;
     holdUqValue = voltage;
     holdUqActive = voltage != 0.0f;
-    bldcMotor.voltage_limit = HAL_MOTOR_TORQUE_VOLTAGE_LIMIT;
+    bldcMotor.voltage_limit = torqueVoltageLimit();
     bldcMotor.controller = MotionControlType::torque;
     bldcMotor.target = 0.0f;
     motor.target = 0.0f;
     rampComplete = true;
     HAL::FocTaskResume();
-    printf("motor: hold uq=%.3fV (%s)\n", voltage, holdUqActive ? "q-axis" : "released");
+    Serial.printf("motor: hold uq=%.3fV (%s)\n", voltage, holdUqActive ? "q-axis" : "released");
 }
 
 void HAL_Board::motorHoldDaxis(float voltage)
@@ -971,7 +1225,7 @@ void HAL_Board::motorHoldDaxis(float voltage)
 
     rampComplete = true;
     HAL::FocTaskResume();
-    printf("motor: hold ud=%.3fV (%s)\n", voltage, holdUdActive ? "d-axis" : "released to velocity");
+    Serial.printf("motor: hold ud=%.3fV (%s)\n", voltage, holdUdActive ? "d-axis" : "released to velocity");
 }
 
 void HAL_Board::motorSetCurrentPid(float p, float i)
@@ -986,8 +1240,53 @@ void HAL_Board::motorSetCurrentPid(float p, float i)
         bldcMotor.PID_current_q.I = i;
         bldcMotor.PID_current_d.I = i;
     }
-    bldcMotor.PID_current_q.limit = HAL_MOTOR_VOLTAGE_LIMIT;
-    bldcMotor.PID_current_d.limit = HAL_MOTOR_VOLTAGE_LIMIT;
+    bldcMotor.PID_current_q.limit = voltageLimitNow;
+    bldcMotor.PID_current_d.limit = voltageLimitNow;
+}
+
+void HAL_Board::motorSetCurrentLimit(float amps)
+{
+    if (isnan(amps) || amps <= 0.0f)
+    {
+        return;
+    }
+
+    const float clamped = amps > HAL_MOTOR_CURRENT_MAX ? HAL_MOTOR_CURRENT_MAX : amps;
+    HAL::FocTaskPause();
+    currentLimitNow = clamped;
+    bldcMotor.current_limit = clamped;
+    bldcMotor.PID_velocity.limit = clamped;
+    HAL::FocTaskResume();
+    Serial.printf("limit: current %.2fA (velocity pid limit %.2f)\n", clamped, clamped);
+}
+
+void HAL_Board::motorSetFrictionFeedforward(float amps)
+{
+    if (isnan(amps) || amps < 0.0f)
+    {
+        return;
+    }
+    frictionFeedforward = amps;
+    Serial.printf("loop: friction ff %.3fA\n", frictionFeedforward);
+}
+
+float HAL_Board::motorFrictionFeedforward() { return frictionFeedforward; }
+
+void HAL_Board::motorSetVoltageLimit(float volts)
+{
+    if (isnan(volts) || volts <= 0.0f)
+    {
+        return;
+    }
+
+    const float clamped = volts > HAL_MOTOR_VOLTAGE_SUPPLY ? HAL_MOTOR_VOLTAGE_SUPPLY : volts;
+    HAL::FocTaskPause();
+    voltageLimitNow = clamped;
+    bldcMotor.voltage_limit = clamped;
+    bldcMotor.PID_current_q.limit = clamped;
+    bldcMotor.PID_current_d.limit = clamped;
+    HAL::FocTaskResume();
+    Serial.printf("limit: voltage %.2fV (max duty %.2f)\n", clamped, clamped / HAL_MOTOR_VOLTAGE_SUPPLY);
 }
 
 void HAL_Board::motorSetVelocityPid(float p, float i)
@@ -995,10 +1294,12 @@ void HAL_Board::motorSetVelocityPid(float p, float i)
     if (!isnan(p))
     {
         bldcMotor.PID_velocity.P = p;
+        velocityKp = p;
     }
     if (!isnan(i))
     {
         bldcMotor.PID_velocity.I = i;
+        velocityKi = i;
     }
     bldcMotor.PID_velocity.limit = HAL_MOTOR_PID_LIMIT;
 }
@@ -1018,8 +1319,8 @@ void HAL_Board::motorSetEnabled(bool enabled)
 void HAL_Board::motorResetController()
 {
     bldcMotor.PID_velocity.reset();
-    bldcMotor.shaft_velocity = 0.0f;
-    printf("tune: pid reset\n");
+    resetOuterLoops();
+    Serial.printf("tune: pid reset\n");
 }
 
 void HAL_Board::motorSetVelocityLpf(float lpf)
@@ -1027,21 +1328,23 @@ void HAL_Board::motorSetVelocityLpf(float lpf)
     if (!isnan(lpf) && lpf >= 0.0f)
     {
         bldcMotor.LPF_velocity.Tf = lpf;
+        velocityFeedbackTf = lpf;
+        velocityFeedbackFiltered = 0.0f;
     }
 }
 
-float HAL_Board::motorVelocityP() { return bldcMotor.PID_velocity.P; }
+float HAL_Board::motorVelocityP() { return velocityKp; }
 
-float HAL_Board::motorVelocityI() { return bldcMotor.PID_velocity.I; }
+float HAL_Board::motorVelocityI() { return velocityKi; }
 
-float HAL_Board::motorVelocityLpf() { return bldcMotor.LPF_velocity.Tf; }
+float HAL_Board::motorVelocityLpf() { return velocityFeedbackTf; }
 
 void HAL_Board::motorSetTorqueCurrent(bool enabled)
 {
 #if HAL_MOTOR_CURRENT_SENSE
     if (enabled && !motor.currentSenseReady)
     {
-        printf("current: not ready, ignored\n");
+        Serial.printf("current: not ready, ignored\n");
         return;
     }
 
@@ -1054,29 +1357,39 @@ void HAL_Board::motorSetTorqueCurrent(bool enabled)
         bldcMotor.linkCurrentSense(&phaseCurrentSampler);
         bldcMotor.torque_controller = TorqueControlType::foc_current;
         bldcMotor.controller = MotionControlType::velocity;
-        bldcMotor.voltage_limit = HAL_MOTOR_VOLTAGE_LIMIT;
-        bldcMotor.current_limit = HAL_MOTOR_CURRENT_LIMIT;
+        bldcMotor.voltage_limit = voltageLimitNow;
+        bldcMotor.current_limit = currentLimitNow;
         bldcMotor.PID_current_q.P = HAL_MOTOR_IQ_PID_P;
         bldcMotor.PID_current_q.I = HAL_MOTOR_IQ_PID_I;
         bldcMotor.LPF_current_q.Tf = HAL_MOTOR_IQ_LPF_TF;
         bldcMotor.PID_current_d.P = HAL_MOTOR_IQ_PID_P;
         bldcMotor.PID_current_d.I = HAL_MOTOR_IQ_PID_I;
         bldcMotor.LPF_current_d.Tf = HAL_MOTOR_IQ_LPF_TF;
-        bldcMotor.PID_velocity.P = HAL_MOTOR_VEL_PID_P_CURRENT;
-        bldcMotor.PID_velocity.I = HAL_MOTOR_VEL_PID_I_CURRENT;
+        bldcMotor.PID_velocity.P = velocityKp;
+        bldcMotor.PID_velocity.I = velocityKi;
         bldcMotor.LPF_velocity.Tf = HAL_MOTOR_VEL_LPF_TF_CURRENT;
         bldcMotor.PID_velocity.limit = HAL_MOTOR_PID_LIMIT_CURRENT;
+        bldcMotor.controller = MotionControlType::torque;
+        velocityLoop.target = bldcMotor.target;
+        resetOuterLoops();
+        velocityLoop.target = motor.mode == MOTOR::Mode::angle ? 0.0f : motor.target;
+        outerLoop = motor.mode == MOTOR::Mode::angle ? OuterLoop::angle : OuterLoop::velocity;
+        if (motor.mode == MOTOR::Mode::angle)
+        {
+            angleLoop.target = bldcMotor.target;
+        }
     }
     else
     {
         bldcMotor.linkCurrentSense(nullptr);
         bldcMotor.torque_controller = TorqueControlType::voltage;
         bldcMotor.controller = MotionControlType::velocity;
-        bldcMotor.voltage_limit = HAL_MOTOR_VOLTAGE_LIMIT;
-        bldcMotor.PID_velocity.P = HAL_MOTOR_VEL_PID_P;
-        bldcMotor.PID_velocity.I = HAL_MOTOR_VEL_PID_I;
+        bldcMotor.voltage_limit = voltageLimitNow;
+        bldcMotor.PID_velocity.P = velocityKp;
+        bldcMotor.PID_velocity.I = velocityKi;
         bldcMotor.LPF_velocity.Tf = HAL_MOTOR_VEL_LPF_TF;
         bldcMotor.PID_velocity.limit = HAL_MOTOR_PID_LIMIT;
+        outerLoop = OuterLoop::none;
     }
 
     bldcMotor.PID_velocity.reset();
@@ -1087,14 +1400,25 @@ void HAL_Board::motorSetTorqueCurrent(bool enabled)
 
     HAL::FocTaskResume();
 
-    printf("current: foc_current %s, Ilim %.2fA, iq PID P=%.1f I=%.0f\n",
+    Serial.printf("current: foc_current %s, Ilim %.2fA, iq PID P=%.1f I=%.0f\n",
            enabled ? "ON" : "OFF",
            HAL_MOTOR_CURRENT_LIMIT,
            HAL_MOTOR_IQ_PID_P,
            HAL_MOTOR_IQ_PID_I);
 #else
     (void)enabled;
-    printf("current: HAL_MOTOR_CURRENT_SENSE=0\n");
+    Serial.printf("current: HAL_MOTOR_CURRENT_SENSE=0\n");
+#endif
+}
+
+void HAL_Board::motorSamplePower()
+{
+#if HAL_MOTOR_CURRENT_SENSE
+    if (!samplerReady)
+    {
+        return;
+    }
+    samplerReadPower();
 #endif
 }
 
@@ -1130,6 +1454,8 @@ void HAL_Board::motorSample()
     if (static_cast<float>(adcEndUs - valleyMarkUs) + HAL_MOTOR_CS_WINDOW_MARGIN_US > windowEndUs)
     {
         windowOverruns++;
+        samplerHoldPrevious();
+        motor.sampleDiscard = windowOverruns;
     }
 
     motor.dutyMax = maxDuty;
@@ -1152,7 +1478,7 @@ void HAL_Board::motorSampleProbe(uint16_t count)
 #if HAL_MOTOR_CURRENT_SENSE
     if (!samplerReady || count == 0 || !motor.enabled)
     {
-        printf("probe: need sampler ready and motor enabled\n");
+        Serial.printf("probe: need sampler ready and motor enabled\n");
         return;
     }
     if (count > HAL_MOTOR_PROBE_MAX)
@@ -1172,14 +1498,14 @@ void HAL_Board::motorSampleProbe(uint16_t count)
     }
     const uint32_t spanUs = micros() - startUs;
 
-    printf("probe: %u pts / %luus, carrier %luus, phase A raw (offset %.0f mV)\n",
+    Serial.printf("probe: %u pts / %luus, carrier %luus, phase A raw (offset %.0f mV)\n",
            count,
            static_cast<unsigned long>(spanUs),
            static_cast<unsigned long>(1000000UL / HAL_MOTOR_PWM_FREQUENCY),
            phaseOffsetMv[0]);
     for (uint16_t index = 0; index < count; index++)
     {
-        printf("  t=%3uus raw=%4u%s\n",
+        Serial.printf("  t=%3uus raw=%4u%s\n",
                probeGapUs[index],
                probeRaw[index],
                index == 0 ? "  <- valley" : "");
@@ -1187,7 +1513,7 @@ void HAL_Board::motorSampleProbe(uint16_t count)
     HAL::FocTaskResume();
 #else
     (void)count;
-    printf("probe: HAL_MOTOR_CURRENT_SENSE=0\n");
+    Serial.printf("probe: HAL_MOTOR_CURRENT_SENSE=0\n");
 #endif
 }
 
@@ -1203,12 +1529,12 @@ void HAL_Board::motorSetSampleDelay(float us)
 
     if (sampleDelayUs == 0)
     {
-        printf("tune: sample_delay=auto (window centred by duty), carrier %luus\n",
+        Serial.printf("tune: sample_delay=auto (window centred by duty), carrier %luus\n",
                static_cast<unsigned long>(limit));
         return;
     }
 
-    printf("tune: sample_delay=%luus of %luus carrier (manual override)\n",
+    Serial.printf("tune: sample_delay=%luus of %luus carrier (manual override)\n",
            static_cast<unsigned long>(sampleDelayUs),
            static_cast<unsigned long>(limit));
 }
@@ -1218,7 +1544,7 @@ void HAL_Board::motorScanWindow(uint16_t cycles)
 #if HAL_MOTOR_CURRENT_SENSE
     if (!samplerReady || !motor.enabled)
     {
-        printf("scan: need sampler ready and motor enabled\n");
+        Serial.printf("scan: need sampler ready and motor enabled\n");
         return;
     }
     if (cycles == 0)
@@ -1235,13 +1561,13 @@ void HAL_Board::motorScanWindow(uint16_t cycles)
     const uint8_t rows = static_cast<uint8_t>(periodUs / stepUs);
     const float maxDuty = phaseMaxDuty();
 
-    printf("scan: ud=%.2fV expect %.3fA | valley+t sweep 0..%luus step %luu x %u\n",
+    Serial.printf("scan: ud=%.2fV expect %.3fA | valley+t sweep 0..%luus step %luu x %u\n",
            HAL_MOTOR_CS_SCAN_UD,
            HAL_MOTOR_CS_SCAN_UD / HAL_MOTOR_PHASE_RESISTANCE,
            static_cast<unsigned long>(periodUs),
            static_cast<unsigned long>(stepUs),
            cycles);
-    printf("scan: duty %.2f/%.2f/%.2f max %.2f -> window %.1fus, auto offset %.1fus\n",
+    Serial.printf("scan: duty %.2f/%.2f/%.2f max %.2f -> window %.1fus, auto offset %.1fus\n",
            pwmDriver.dc_a,
            pwmDriver.dc_b,
            pwmDriver.dc_c,
@@ -1251,7 +1577,7 @@ void HAL_Board::motorScanWindow(uint16_t cycles)
 
     for (uint8_t ch = 0; ch < kPhaseCount; ch++)
     {
-        printf("scan: phase %c offset %.0fmV\n", ch == 0 ? 'A' : 'B', phaseOffsetMv[ch]);
+        Serial.printf("scan: phase %c offset %.0fmV\n", ch == 0 ? 'A' : 'B', phaseOffsetMv[ch]);
 
         for (uint8_t row = 0; row < rows; row++)
         {
@@ -1298,7 +1624,7 @@ void HAL_Board::motorScanWindow(uint16_t cycles)
             const float maxAmps =
                 (phaseOffsetMv[ch] - static_cast<float>(rawMin) * kAdcReferenceMv / kAdcFullScale) /
                 HAL_MOTOR_CS_MV_PER_AMP;
-            printf("  t=%2luus i=%+.3f swing %+.3f..%+.3f\n",
+            Serial.printf("  t=%2luus i=%+.3f swing %+.3f..%+.3f\n",
                    static_cast<unsigned long>(delayUs),
                    meanAmps,
                    minAmps,
@@ -1310,7 +1636,7 @@ void HAL_Board::motorScanWindow(uint16_t cycles)
     HAL::FocTaskResume();
 #else
     (void)cycles;
-    printf("scan: HAL_MOTOR_CURRENT_SENSE=0\n");
+    Serial.printf("scan: HAL_MOTOR_CURRENT_SENSE=0\n");
 #endif
 }
 
@@ -1319,11 +1645,12 @@ void HAL_Board::motorSetAnglePid(float p)
     if (!isnan(p))
     {
         bldcMotor.P_angle.P = p;
+        angleKp = p;
     }
     bldcMotor.P_angle.limit = HAL_MOTOR_ANGLE_PID_LIMIT;
 }
 
-float HAL_Board::motorAngleP() { return bldcMotor.P_angle.P; }
+float HAL_Board::motorAngleP() { return angleKp; }
 
 void HAL_Board::motorSetTorque(float amps)
 {
@@ -1337,24 +1664,27 @@ void HAL_Board::motorSetTorque(float amps)
     if (torqueCurrentEnabled)
     {
         bldcMotor.torque_controller = TorqueControlType::foc_current;
-        bldcMotor.voltage_limit = HAL_MOTOR_TORQUE_VOLTAGE_LIMIT;
+        bldcMotor.voltage_limit = torqueVoltageLimit();
+        outerLoop = OuterLoop::none;
         activeMode = MOTOR::Mode::torqueCurrent;
         motor.mode = activeMode;
         HAL::FocTaskResume();
-        printf("motor: torque %.3fA via current loop, Ilim %.2fA\n", amps, bldcMotor.current_limit);
+        Serial.printf("motor: torque %.3fA via current loop, Ilim %.2fA\n", amps, bldcMotor.current_limit);
         return;
     }
 
+    outerLoop = OuterLoop::none;
+
     bldcMotor.torque_controller = TorqueControlType::voltage;
-    bldcMotor.voltage_limit = HAL_MOTOR_TORQUE_VOLTAGE_LIMIT;
+    bldcMotor.voltage_limit = torqueVoltageLimit();
     activeMode = MOTOR::Mode::torqueVoltage;
     motor.mode = activeMode;
     HAL::FocTaskResume();
-    printf("motor: torque %.3fA via voltage | Rs %.2f KV %.0f Ulim %.1fV bemf %.3f\n",
+    Serial.printf("motor: torque %.3fA via voltage | Rs %.2f KV %.0f Ulim %.1fV bemf %.3f\n",
            amps,
            bldcMotor.phase_resistance,
            bldcMotor.KV_rating,
-           HAL_MOTOR_TORQUE_VOLTAGE_LIMIT,
+           torqueVoltageLimit(),
            bldcMotor.voltage_bemf);
 }
 
@@ -1362,29 +1692,118 @@ void HAL_Board::motorSetAngleTarget(float deltaRad)
 {
     HAL::FocTaskPause();
     holdUdActive = false;
-    bldcMotor.voltage_limit = HAL_MOTOR_VOLTAGE_LIMIT;
+    bldcMotor.voltage_limit = voltageLimitNow;
     bldcMotor.P_angle.P = HAL_MOTOR_ANGLE_PID_P;
     bldcMotor.P_angle.limit = HAL_MOTOR_ANGLE_PID_LIMIT;
-    bldcMotor.controller = MotionControlType::angle;
-    bldcMotor.voltage_limit = HAL_MOTOR_VOLTAGE_LIMIT;
-    const float baseAngle = bldcMotor.shaft_angle;
-    bldcMotor.target = baseAngle + deltaRad;
-    motor.target = bldcMotor.target;
+    bldcMotor.voltage_limit = voltageLimitNow;
+    const float baseAngle = unwrappedAngle;
+    const float absoluteTarget = baseAngle + deltaRad;
+    bldcMotor.target = absoluteTarget;
+    motor.target = absoluteTarget;
+
+    if (torqueCurrentEnabled)
+    {
+        bldcMotor.controller = MotionControlType::torque;
+        bldcMotor.torque_controller = TorqueControlType::foc_current;
+        angleLoop.target = absoluteTarget;
+        angleLoop.integral = 0.0f;
+        velocityLoop.integral = 0.0f;
+        outerLoop = OuterLoop::angle;
+    }
+    else
+    {
+        bldcMotor.controller = MotionControlType::angle;
+        outerLoop = OuterLoop::none;
+    }
     activeMode = MOTOR::Mode::angle;
     motor.mode = activeMode;
     rampComplete = true;
     HAL::FocTaskResume();
-    printf("motor: angle %+.3f rad (%+.1f deg) from %.3f rad\n",
+    Serial.printf("motor: angle %+.3f rad (%+.1f deg) from %.3f rad\n",
            deltaRad,
            deltaRad * 57.2958f,
            baseAngle);
+}
+
+void HAL_Board::motorSetVelocityIntegralLimit(float amps)
+{
+    if (isnan(amps) || amps <= 0.0f) return;
+    velocityIntegralLimit = amps;
+    Serial.printf("loop: integral limit %.3fA\n", velocityIntegralLimit);
+}
+
+void HAL_Board::motorSetVelocitySource(bool usePll)
+{
+    usePllVelocity = usePll;
+    velocityPrimed = false;
+    Serial.printf("loop: velocity source %s\n", usePll ? "encoder PLL" : "own 8ms window");
+}
+
+void HAL_Board::motorSetVelocityWindow(uint16_t samples)
+{
+    const uint8_t clamped = samples < 2 ? 2 : (samples > kVelocityWindowMax ? kVelocityWindowMax : static_cast<uint8_t>(samples));
+    velocityWindow = clamped;
+    velocityPrimed = false;
+    Serial.printf("loop: velocity window %u samples (%ums)\n",
+                  clamped,
+                  clamped * HAL_FOC_OUTER_DIVIDER * 1000 / HAL_MOTOR_PWM_FREQUENCY);
+}
+
+void HAL_Board::motorTraceStride(uint16_t stride)
+{
+    traceStride = stride < 1 ? 1 : (stride > 100 ? 100 : stride);
+    Serial.printf("trace: stride %u -> %dHz\n", traceStride, HAL_MOTOR_PWM_FREQUENCY / traceStride);
+}
+
+void HAL_Board::motorTraceStart(uint16_t samples)
+{
+    if (samples == 0)
+    {
+        samples = 512;
+    }
+    if (samples > kTraceMax)
+    {
+        samples = kTraceMax;
+    }
+
+    traceReady = false;
+    traceCount = 0;
+    traceStrideCount = 0;
+    traceLimit = samples;
+    traceActive = true;
+
+    Serial.printf("trace: %u samples at %dHz (%ums window)\n",
+                  samples,
+                  HAL_MOTOR_PWM_FREQUENCY / traceStride,
+                  samples * traceStride * 1000 / HAL_MOTOR_PWM_FREQUENCY);
+}
+
+void HAL_Board::motorTracePoll()
+{
+    if (!traceReady)
+    {
+        return;
+    }
+    traceReady = false;
+
+    const uint16_t count = traceCount;
+    Serial.printf("trace begin n=%u\n", count);
+    for (uint16_t index = 0; index < count; index++)
+    {
+        Serial.printf("%d %d %d %d\n",
+                      traceBuf[index].degreeCenti,
+                      traceBuf[index].velocityCenti,
+                      traceBuf[index].currentMilli,
+                      traceBuf[index].commandMilli);
+    }
+    Serial.printf("trace end\n");
 }
 
 void HAL_Board::motorDumpPwm()
 {
     if (samplerDev == nullptr)
     {
-        printf("pwm: no dev\n");
+        Serial.printf("pwm: no dev\n");
         return;
     }
 
@@ -1400,11 +1819,11 @@ void HAL_Board::motorDumpPwm()
     const uint32_t period = (cfg1 >> 8) & 0xFFFFu;
     const float realHz = 80000000.0f / (2.0f * static_cast<float>(prescale + 1) * static_cast<float>(period + 1));
 
-    printf("pwm: cfg0=0x%08lX cfg1=0x%08lX status=0x%08lX\n",
+    Serial.printf("pwm: cfg0=0x%08lX cfg1=0x%08lX status=0x%08lX\n",
            static_cast<unsigned long>(cfg0),
            static_cast<unsigned long>(cfg1),
            static_cast<unsigned long>(status));
-    printf("pwm: prescale=%lu period=%lu -> %.0fHz carrier | target %d, divider %d\n",
+    Serial.printf("pwm: prescale=%lu period=%lu -> %.0fHz carrier | target %d, divider %d\n",
            static_cast<unsigned long>(prescale),
            static_cast<unsigned long>(period),
            realHz,
@@ -1426,13 +1845,13 @@ void HAL_Board::motorDumpPwm()
     const uint32_t spanUs = micros() - startUs;
     const float toggleHz = spanUs > 0 ? static_cast<float>(flips) * 1000000.0f / static_cast<float>(spanUs) : 0.0f;
 
-    printf("pwm: %lu flips in %luus -> toggle %.0fHz, carrier %.0fHz, spin %.0fns\n",
+    Serial.printf("pwm: %lu flips in %luus -> toggle %.0fHz, carrier %.0fHz, spin %.0fns\n",
            static_cast<unsigned long>(flips),
            static_cast<unsigned long>(spanUs),
            toggleHz,
            toggleHz * 0.5f,
            spanUs > 0 ? static_cast<float>(spanUs) * 1000.0f / 200000.0f : 0.0f);
-    printf("pwm: spin limit %lu covers %.0fus at that rate\n",
+    Serial.printf("pwm: spin limit %lu covers %.0fus at that rate\n",
            static_cast<unsigned long>(kTepSpinLimit),
            static_cast<float>(kTepSpinLimit) * (spanUs > 0 ? static_cast<float>(spanUs) / 200000.0f : 0.0f));
 
@@ -1445,7 +1864,7 @@ void HAL_Board::motorDumpPwm()
         acc += sinf(static_cast<float>(index) * 0.0001f);
     }
     const uint32_t t3 = micros();
-    printf("cpu: clk %luMHz | micros pair %luus | 20000 sinf %luus (%.1fns each) acc=%.2f\n",
+    Serial.printf("cpu: clk %luMHz | micros pair %luus | 20000 sinf %luus (%.1fns each) acc=%.2f\n",
            static_cast<unsigned long>(esp_clk_cpu_freq() / 1000000UL),
            static_cast<unsigned long>(t1 - t0),
            static_cast<unsigned long>(t3 - t2),
@@ -1461,7 +1880,7 @@ void HAL_Board::motorDumpPwm()
             encSensor->update();
         }
         const uint32_t t5 = micros();
-        printf("enc: sensor update %.2fus each (spi read path)\n",
+        Serial.printf("enc: sensor update %.2fus each (spi read path)\n",
                static_cast<float>(t5 - t4) / 100.0f);
     }
 
@@ -1471,7 +1890,7 @@ void HAL_Board::motorDumpPwm()
         bldcMotor.loopFOC();
     }
     const uint32_t t7 = micros();
-    printf("foc: loopFOC %.2fus each\n", static_cast<float>(t7 - t6) / 200.0f);
+    Serial.printf("foc: loopFOC %.2fus each\n", static_cast<float>(t7 - t6) / 200.0f);
 
     const uint32_t t8 = micros();
     for (uint32_t index = 0; index < 200u; index++)
@@ -1479,7 +1898,7 @@ void HAL_Board::motorDumpPwm()
         bldcMotor.move();
     }
     const uint32_t t9 = micros();
-    printf("foc: move %.2fus each\n", static_cast<float>(t9 - t8) / 200.0f);
+    Serial.printf("foc: move %.2fus each\n", static_cast<float>(t9 - t8) / 200.0f);
 
     const uint32_t t10 = micros();
     for (uint32_t index = 0; index < 1000u; index++)
@@ -1487,13 +1906,13 @@ void HAL_Board::motorDumpPwm()
         pwmDriver.setPwm(0.5f, 0.5f, 0.5f);
     }
     const uint32_t t11 = micros();
-    printf("pwm: setPwm %.2fus each (3 phases via mcpwm_set_duty)\n",
+    Serial.printf("pwm: setPwm %.2fus each\n",
            static_cast<float>(t11 - t10) / 1000.0f);
 
     const uint32_t t12 = micros();
     bldcMotor.setPhaseVoltage(0.5f, 0.0f, 1.0f);
     const uint32_t t13 = micros();
-    printf("foc: setPhaseVoltage %.2fus (sincos + clarke + 3 duty writes)\n",
+    Serial.printf("foc: setPhaseVoltage %.2fus (sincos + clarke + 3 duty writes)\n",
            static_cast<float>(t13 - t12));
     HAL::FocTaskResume();
 }
