@@ -169,7 +169,7 @@ namespace
         // phase to 0..voltage_limit, so this is the waveform the bridge is switching,
         // not a reconstruction of it. Nothing is computed or synthesised here: if the
         // motor is not spinning the values simply sit still.
-        printf("A=%.1f,B=%.1f,C=%.1f,\n",
+        printf("%.1f,%.1f,%.1f\n",
                100.0f * driver.dc_a,
                100.0f * driver.dc_b,
                100.0f * driver.dc_c);
@@ -585,8 +585,9 @@ namespace
             case 'H':
             {
                 // Streams the bridge's actual three-phase duty cycles for a serial
-                // plotter, one frame every 10 ms:
-                //   A=12.3,B=45.6,C=78.9,
+                // plotter, one frame every 10 ms as bare numbers so the plotter's
+                // per-column parser can take them directly:
+                //   12.3,45.6,78.9
                 // Values are percentages of the rail. H1 starts, H0 stops. Purely an
                 // observation command - it drives nothing and changes no state, so it
                 // can run while the motor is closed-loop spinning.
