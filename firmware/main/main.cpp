@@ -1100,7 +1100,14 @@ extern "C" void app_main(void)
     // Starts at the calibration rail and is raised to the supply once the offsets
     // are measured - see kCalibrationRail and the current-sense block below.
     driver.voltage_limit = kCalibrationRail;
-    driver.pwm_frequency = 25000;
+    // Recorded for the status printout only - the ESP port does not read this member.
+    // esp_hal_bldc_3pwm.cpp derives period_ticks from _PWM_FREQUENCY
+    // (esp_hal_bldc_3pwm.h:21), so the carrier is 20 kHz and neither this line nor
+    // the LEDC path can change it. Setting it to 25000 here was misleading: it
+    // looked like a live setting while the hardware ran at 20 kHz all along, which
+    // is why every timing figure in this file (50 us period, 43.75 us window at a
+    // 3 V rail) has always matched a 20 kHz carrier.
+    driver.pwm_frequency = 20000;
 #if USE_LEDC_DRIVER
     const int driverResult = driver.init({0, 1, 2});
 #else
