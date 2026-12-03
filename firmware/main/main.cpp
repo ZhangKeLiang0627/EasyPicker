@@ -38,18 +38,26 @@ namespace
 
     constexpr int kPolePairs = 7;
     constexpr float kSupplyVoltage = 12.0f;
-    // Caps the Uq command and, because SVPWM centres the phase voltages on
-    // voltage_limit/2, also sets the resting duty cycle. Both roles matter: the
-    // duty cycle is what leaves room for the low-side current sampling window, so
-    // this cannot be pushed toward the 12 V supply without breaking the sampler.
-    // 3.0 V leaves the resting duty near 12.5 % and the window ~43 us, which is
-    // about the most the two conversions fit into. Measured thresholds:
-    //   3.0 V -> duty 12.5 %, window ~43.75 us -> id settles at -0.005 A (healthy)
-    //   6.0 V -> duty 25   %, window ~37.50 us -> broken, uq swings 4-4.8 V at rest
-    //  12.0 V -> duty 50   %, window ~25.00 us -> id rails -0.77..+0.59 A, heats up
-    // Above the threshold the sampler reads outside the all-low-side window, the
-    // d-axis integrates the error and the motor draws copper loss with no torque.
-    constexpr float kVoltageLimit = 3.0f;
+    // The q-axis voltage ceiling: how large a command the current loop may hand to
+    // the modulator. Derived, never chosen - SVPWM's midpoint clamp keeps the phase
+    // voltages inside 0..Vdc only while the command stays under Vdc/sqrt(3). Past
+    // that the waveform flattens, the motor stops receiving the voltage the loop
+    // thinks it applied, and the d-axis integrator winds up on the mismatch until
+    // it rails: copper loss, no torque, a hot motor.
+    //
+    // Tied to the supply rather than to driver.voltage_limit. An earlier revision
+    // gave both the same constant, which let the loop command 3.0 V while the
+    // bridge could deliver only 1.73 V - permanently on the edge of clipping.
+    constexpr float kUqLimit = kSupplyVoltage / 1.7320508f;
+    // Rail used while the current sense measures its zero offsets.
+    //
+    // LowsideCurrentSense::calibrateOffsets() drives all three phases with
+    // setPwm(voltage_limit/2), so the duty it produces is voltage_limit/(2*Vdc).
+    // The routine does not synchronise with the carrier - it takes 2000 samples
+    // wherever they land - so at a 12 V rail (50 % duty) about half fall on the
+    // high side and the offsets come out wrong. 3.0 V puts that duty at 12.5 %
+    // with an 87 % low-side window, which is what this board calibrates cleanly at.
+    constexpr float kCalibrationRail = 3.0f;
     constexpr float kCurrentSenseMvPerAmp = 271.2f;
     constexpr float kCurrentLimit = 0.3f;
     // Measured phase resistance 5.563 ohm, inductance 1.598 mH. The library's
@@ -512,21 +520,68 @@ namespace
                 motor.P_angle.limit = value;
                 printf("angle vel limit=%.2f rad/s\n", value);
                 break;
+            case 'm':
+            {
+                // Runtime switch for the modulation strategy.
+                //   centred (1): phases ride on a rail/2 offset, so a resting motor
+                //     still sits at rail/(2*Vdc) duty and the low-side window shrinks
+                //     as the rail rises. At a 12 V rail that is 50 % duty, and the
+                //     sampler reads garbage there - measured, id swung +/-1 A at rest.
+                //   clamped (0): lowest phase pulled to 0 V, so at rest all three sit
+                //     at 0 V and the window is the whole period on any rail.
+                const bool centred = value != 0.0f;
+                motor.modulation_centered = centred ? 1 : 0;
+                printf("modulation: %s | resting duty %.1f%% | window %.1f us\n",
+                       centred ? "centred" : "min-phase clamp",
+                       100.0f * (centred ? driver.voltage_limit / (2.0f * driver.voltage_power_supply) : 0.0f),
+                       centred
+                           ? (1.0f - driver.voltage_limit / (2.0f * driver.voltage_power_supply)) * 50.0f
+                           : 50.0f);
+                break;
+            }
+            case 'b':
+            {
+                // Sets driver.voltage_limit: the clamp setPwm() applies to each phase,
+                // and the source of SVPWM's centring offset. Also re-derives the Uq
+                // ceiling, since that is rail/sqrt(3) - never a fixed number.
+                const float cap = (value > 0.0f && value <= driver.voltage_power_supply)
+                                      ? value
+                                      : driver.voltage_limit;
+                driver.voltage_limit = cap;
+                motor.updateVoltageLimit(cap / 1.7320508f);
+                printf("rail %.2fV -> resting duty %.1f%% | window %.1f us | uq ceiling %.2fV\n",
+                       cap,
+                       100.0f * (motor.modulation_centered ? cap / (2.0f * driver.voltage_power_supply) : 0.0f),
+                       motor.modulation_centered
+                           ? (1.0f - cap / (2.0f * driver.voltage_power_supply)) * 50.0f
+                           : 50.0f,
+                       cap / 1.7320508f);
+                break;
+            }
+            case 'O':
+            {
+                // Calibration state. A wrong offset shows up as a standing current at
+                // rest that the d-axis integrator then fights forever.
+                const PhaseCurrent_s amps = currentSense.getPhaseCurrents();
+                printf("offset: ia=%.4fA ib=%.4fA | live ia=%.4f ib=%.4f | gain %.4f\n",
+                       currentSense.offset_ia, currentSense.offset_ib, amps.a, amps.b,
+                       currentSense.gain_a);
+                break;
+            }
             case 'l':
                 {
                     // Caps the Uq command. Assigning the member alone does nothing:
                     // the library caches the limit inside PID_current_q/d at init(),
                     // and only updateVoltageLimit() pushes a new value down to them.
                     //
-                    // Ceiling is driver.voltage_limit, not the supply. Raising this
-                    // past the driver limit narrows the low-side sampling window
-                    // until the sampler reads garbage and the d-axis rails; the
-                    // driver's own limit is what keeps that in check.
-                    const float ceiling = driver.voltage_limit;
+                    // Ceiling is the SVPWM linear range under the current rail.
+                    // Beyond it the waveform flattens instead of producing more
+                    // voltage, and the d-axis integrates the mismatch until it rails.
+                    const float ceiling = driver.voltage_limit / 1.7320508f;
                     const float cap = (value > 0.0f && value <= ceiling) ? value : motor.voltage_limit;
                     motor.updateVoltageLimit(cap);
-                    printf("ulim=%.2fV (sampling-safe ceiling %.2fV) -> iq PID limit %.2fV\n",
-                           motor.voltage_limit, ceiling, motor.PID_current_q.limit);
+                    printf("ulim=%.2fV (linear ceiling under %.2fV rail is %.2fV) -> iq PID %.2fV\n",
+                           motor.voltage_limit, driver.voltage_limit, ceiling, motor.PID_current_q.limit);
                     break;
                 }
             case 'j':
@@ -608,7 +663,7 @@ namespace
                 loopPaused = true;
                 vTaskDelay(pdMS_TO_TICKS(10));
                 motor.enable();
-                const int result = motor.characteriseMotor(kVoltageLimit);
+                const int result = motor.characteriseMotor(kUqLimit);
                 printf("charact: result %d | R=%.3f ohm L=%.6f H | loopFOC %luus (%.0fHz)\n",
                        result,
                        motor.phase_resistance,
@@ -884,7 +939,7 @@ namespace
                 break;
             }
             case 'h':
-                printf("e v t x n p i k s | M=mode T=trace A=dump C=cursense r F g L W P S D U h\n");
+                printf("e v t x n p i k s | M=mode T=trace A=dump C=cursense r F g L W P S D U m b O h\n");
                 break;
             default:
                 break;
@@ -935,10 +990,9 @@ extern "C" void app_main(void)
     motor.linkSensor(&encoder);
 
     driver.voltage_power_supply = kSupplyVoltage;
-    // Deliberately tied to the Uq cap rather than the supply: SVPWM derives its
-    // centring offset from this value, so it also governs the resting duty cycle
-    // and therefore the width of the low-side sampling window. See kVoltageLimit.
-    driver.voltage_limit = kVoltageLimit;
+    // Starts at the calibration rail and is raised to the supply once the offsets
+    // are measured - see kCalibrationRail and the current-sense block below.
+    driver.voltage_limit = kCalibrationRail;
     driver.pwm_frequency = 25000;
 #if USE_LEDC_DRIVER
     const int driverResult = driver.init({0, 1, 2});
@@ -954,6 +1008,12 @@ extern "C" void app_main(void)
     motor.linkDriver(&driver);
 
     motor.foc_modulation = SpaceVectorPWM;
+    // Min-phase clamp instead of centred modulation. It pulls the lowest phase to
+    // 0 V rather than adding a DC offset, so at rest all three sit at 0 V and the
+    // all-low-side sampling window is the whole carrier period regardless of the
+    // rail. Output to the motor is identical; what changes is that the rail can
+    // now be the real supply without starving the sampler.
+    motor.modulation_centered = 0;
     motor.controller = MotionControlType::velocity;
     motor.torque_controller = TorqueControlType::voltage;
 
@@ -963,6 +1023,11 @@ extern "C" void app_main(void)
     {
         motor.linkCurrentSense(&currentSense);
         motor.torque_controller = TorqueControlType::foc_current;
+        // Offsets are measured, so the bridge gets the full rail back. This only
+        // works together with the min-phase clamp below: with centred modulation a
+        // 12 V rail means 50 % resting duty, and the measured result was a sampler
+        // that reads garbage and a d-axis that rails (id swung +/-1 A at rest).
+        driver.voltage_limit = kSupplyVoltage;
         ESP_LOGI(kTag, "current sense ready, low-side iq control enabled");
     }
     else
@@ -973,7 +1038,7 @@ extern "C" void app_main(void)
     ESP_LOGW(kTag, "current loop disabled at build time, voltage mode");
 #endif
 
-    motor.voltage_limit = kVoltageLimit;
+    motor.voltage_limit = kUqLimit;
     motor.current_limit = kCurrentLimit;
     // Library defaults (P=3, I=300) are far too aggressive for this motor: with
     // the low-side sampling delay they form a limit cycle that shakes the shaft
