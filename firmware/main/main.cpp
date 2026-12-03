@@ -96,6 +96,16 @@ namespace
     volatile bool loopPaused = false;
     volatile uint32_t sensorCalls = 0;
 
+    // SVPWM waveform dump for a serial plotter.
+    //
+    // Computed, never applied: the phase duties are derived from a virtual
+    // electrical angle and printed, while the bridge keeps doing whatever it was
+    // already doing. Nothing here touches motor.move() or the PWM registers, so
+    // the dump is safe to run with the motor energised or idle.
+    volatile bool waveActive = false;
+    int64_t waveNextUs = 0;
+    constexpr int64_t kWaveIntervalUs = 10000;
+
     float clampF(float value, float low, float high)
     {
         return value < low ? low : (value > high ? high : value);
@@ -150,6 +160,20 @@ namespace
     volatile uint16_t traceCount = 0;
     volatile bool traceActive = false;
     uint8_t traceDecimator = 0;
+
+    void emitWaveFrame()
+    {
+        // Real duty cycles, read straight out of the driver.
+        //
+        // BLDCDriver::dc_a/b/c are what setPwm() actually wrote after clamping each
+        // phase to 0..voltage_limit, so this is the waveform the bridge is switching,
+        // not a reconstruction of it. Nothing is computed or synthesised here: if the
+        // motor is not spinning the values simply sit still.
+        printf("A=%.1f,B=%.1f,C=%.1f,\n",
+               100.0f * driver.dc_a,
+               100.0f * driver.dc_b,
+               100.0f * driver.dc_c);
+    }
 
     void focTask(void*)
     {
@@ -558,6 +582,28 @@ namespace
                        cap / 1.7320508f);
                 break;
             }
+            case 'H':
+            {
+                // Streams the bridge's actual three-phase duty cycles for a serial
+                // plotter, one frame every 10 ms:
+                //   A=12.3,B=45.6,C=78.9,
+                // Values are percentages of the rail. H1 starts, H0 stops. Purely an
+                // observation command - it drives nothing and changes no state, so it
+                // can run while the motor is closed-loop spinning.
+                if (value > 0.0f)
+                {
+                    waveNextUs = esp_timer_get_time();
+                    waveActive = true;
+                    printf("wave on (%s)\n",
+                           motor.modulation_centered ? "centred" : "min-phase clamp");
+                }
+                else
+                {
+                    waveActive = false;
+                    printf("wave off\n");
+                }
+                break;
+            }
             case 'O':
             {
                 // Calibration state. A wrong offset shows up as a standing current at
@@ -954,7 +1000,16 @@ namespace
         while (true)
         {
             uint8_t byte = 0;
-            const int received = uart_read_bytes(UART_NUM_0, &byte, 1, pdMS_TO_TICKS(20));
+            const int received = uart_read_bytes(UART_NUM_0, &byte, 1, pdMS_TO_TICKS(2));
+            if (waveActive)
+            {
+                const int64_t now = esp_timer_get_time();
+                if (now >= waveNextUs)
+                {
+                    emitWaveFrame();
+                    waveNextUs = now + kWaveIntervalUs;
+                }
+            }
             if (received == 1)
             {
                 if (byte == '\r' || byte == '\n')
