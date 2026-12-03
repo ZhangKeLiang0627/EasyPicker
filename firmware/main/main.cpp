@@ -102,9 +102,29 @@ namespace
     // electrical angle and printed, while the bridge keeps doing whatever it was
     // already doing. Nothing here touches motor.move() or the PWM registers, so
     // the dump is safe to run with the motor energised or idle.
+    // Waveform capture.
+    //
+    // Sampled by electrical angle, not by wall clock. A fixed 10 ms grid was tried
+    // first and produced unusable traces: at 3 rev/s the electrical period is 48 ms,
+    // so only four or five points landed per cycle and the shape was pure aliasing.
+    // Worse, a free-running timebase has no fixed phase relationship to the rotor,
+    // so successive cycles slid past each other exactly like an untriggered scope.
+    //
+    // Here the FOC loop - already running at ~4 kHz - stores a frame every time the
+    // electrical angle advances by kWaveAngleStepRad, so a capture always spans
+    // exactly one revolution and always starts from the same angle. The console
+    // task then drains the buffer at whatever pace the UART can take, which
+    // decouples the sample rate from 115200 baud.
     volatile bool waveActive = false;
-    int64_t waveNextUs = 0;
-    constexpr int64_t kWaveIntervalUs = 10000;
+    constexpr float kWaveAngleStepRad = 6.2831853f / 72.0f;
+    constexpr int kWaveFrames = 72;
+    float waveAngleAccum = 0.0f;
+    float waveLastAngle = 0.0f;
+    volatile bool waveReady = false;
+    float waveBufA[kWaveFrames];
+    float waveBufB[kWaveFrames];
+    float waveBufC[kWaveFrames];
+    int waveFill = 0;
 
     float clampF(float value, float low, float high)
     {
@@ -161,18 +181,38 @@ namespace
     volatile bool traceActive = false;
     uint8_t traceDecimator = 0;
 
-    void emitWaveFrame()
+    void captureWaveFrame()
     {
-        // Real duty cycles, read straight out of the driver.
-        //
-        // BLDCDriver::dc_a/b/c are what setPwm() actually wrote after clamping each
-        // phase to 0..voltage_limit, so this is the waveform the bridge is switching,
-        // not a reconstruction of it. Nothing is computed or synthesised here: if the
-        // motor is not spinning the values simply sit still.
-        printf("%.1f,%.1f,%.1f\n",
-               100.0f * driver.dc_a,
-               100.0f * driver.dc_b,
-               100.0f * driver.dc_c);
+        // Called from the FOC loop, so it must never block. Only stores.
+        const float angle = motor.electrical_angle;
+        float delta = angle - waveLastAngle;
+        if (delta < 0.0f)
+        {
+            delta += 6.2831853f;   // wrap
+        }
+        waveLastAngle = angle;
+        waveAngleAccum += delta;
+
+        if (waveAngleAccum < kWaveAngleStepRad)
+        {
+            return;
+        }
+        waveAngleAccum -= kWaveAngleStepRad;
+        if (waveAngleAccum < 0.0f)
+        {
+            waveAngleAccum = 0.0f;
+        }
+
+        if (waveFill < kWaveFrames && !waveReady)
+        {
+            waveBufA[waveFill] = 100.0f * driver.dc_a;
+            waveBufB[waveFill] = 100.0f * driver.dc_b;
+            waveBufC[waveFill] = 100.0f * driver.dc_c;
+            if (++waveFill >= kWaveFrames)
+            {
+                waveReady = true;
+            }
+        }
     }
 
     void focTask(void*)
@@ -188,6 +228,11 @@ namespace
                 motor.loopFOC();
                 motor.move(static_cast<float>(targetValue));
                 focLoopCount = focLoopCount + 1;
+
+                if (waveActive)
+                {
+                    captureWaveFrame();
+                }
 
                 if (traceActive)
                 {
@@ -593,7 +638,10 @@ namespace
                 // can run while the motor is closed-loop spinning.
                 if (value > 0.0f)
                 {
-                    waveNextUs = esp_timer_get_time();
+                    waveLastAngle = motor.electrical_angle;
+                    waveAngleAccum = 0.0f;
+                    waveFill = 0;
+                    waveReady = false;
                     waveActive = true;
                     printf("wave on (%s)\n",
                            motor.modulation_centered ? "centred" : "min-phase clamp");
@@ -1002,14 +1050,17 @@ namespace
         {
             uint8_t byte = 0;
             const int received = uart_read_bytes(UART_NUM_0, &byte, 1, pdMS_TO_TICKS(2));
-            if (waveActive)
+            if (waveActive && waveReady)
             {
-                const int64_t now = esp_timer_get_time();
-                if (now >= waveNextUs)
+                // Dump one revolution, then let the FOC loop capture the next. The
+                // UART is the bottleneck here, not the sampling: 72 lines at 115200
+                // takes ~10 ms, which is why this cannot run inside the loop.
+                for (int i = 0; i < kWaveFrames; i++)
                 {
-                    emitWaveFrame();
-                    waveNextUs = now + kWaveIntervalUs;
+                    printf("%.1f,%.1f,%.1f\n", waveBufA[i], waveBufB[i], waveBufC[i]);
                 }
+                waveFill = 0;
+                waveReady = false;
             }
             if (received == 1)
             {
