@@ -143,22 +143,80 @@ latency.
 `V` exists because a serial log cannot show jitter: it is a few degrees at tens of Hz, and
 polling `s` at ~16 Hz aliases it away.
 
-## Gripper protocol (M0 skeleton)
+## Gripper protocol
 
 The `Picker` branch adds a business layer on top of the tuning commands, same prefix style as
 Dummy, sharing UART0: lines starting with `!` `#` `>` go to the business layer, everything else
 still takes the tuning path above.
 
+### Serial commands
+
 | Command | Meaning | Reply |
 | --- | --- | --- |
 | `!START` | enable and hold the current angle | `Started ok` |
-| `!STOP` | emergency stop: target = current angle, then disable (Dummy behaviour, jaws release) | `Stopped ok` |
+| `!STOP` | target = current angle, then disable (Dummy behaviour, jaws release) | `Stopped ok` |
 | `!DISABLE` | disable the driver | `Disabled ok` |
-| `#STATUS` | state, object status, opening, iq, temperature, fault | `ok <state> <obj> <open> <iq> <temp> <fault>` |
+| `>P[,I[,S]]` | move to opening `P`%, force `I` A (defaults to `force`), speed `S`% | `ok pos/contact <open> <iq> <err>` |
+| `#GRIP [I]` | close, then hold once contact is detected | same |
+| `#RELEASE` | open to the soft limit | same |
+| `#HOME` | two-stage hard-stop calibration, result written to NVS | `ok homing` → `Homed ok <span> <open> <closed>` |
+| `#STATUS` | state / object / opening / iq / temperature / fault | `ok <state> <obj> <open> <iq> <t> <fault>` |
+| `#GETPOS` | opening and current angle | `ok <open> <deg>` |
+| `#CONFIG` `#PARAM` | full parameter table | `ok cal=.. open=.. closed=.. …` |
+| `#PARAM <k> <v>` | set one parameter (RAM only) | `ok <k>=<v>` |
+| `#SAVE` `#RESET` | persist to NVS / restore defaults | `Saved ok` `Reset ok` |
+| `#NODE` | node id from the DIP switch | `ok node=N` |
+| `#CAN [id]` | status / switch node and restart TWAI at runtime | `ok can run=.. busoff=.. node=.. rx=.. tx=.. err=..` |
+| `#LED r,g,b` / `#LED 0` | lock a colour manually / hand back to the state machine | `ok led manual` `ok led auto` |
+| `#IMU` `#IMUREG` `#TAP` | attitude / raw registers / tap | `ok imu=…` `ok tap` `ok still` |
 
-`>` motion arrives in M1 and currently answers `error motion not implemented`. Opening and
-temperature read `nan` in `#STATUS`: travel is not calibrated yet, NTC and nFAULT are wired in
-M2.
+`#STATUS` values: state `0 disabled 1 idle 2 closing 3 contact 4 holding 5 opening 6 fault`;
+obj `0 moving 1 contact-open 2 contact-close 3 atTarget`; fault `0x00 none 0x08
+overtemperature 0x09 command timeout 0x0A undervoltage 0x0C internal 0x0D encoder 0x0E
+overcurrent`. `#PARAM` keys: `force maxcur speed hold polar backlash kt radius node led`.
+
+The third field of a `>` reply is the **remaining angle** (signed). Over a short travel the
+position loop has steady-state error near the dead point, so "arrived" and "blocked" can only be
+told apart by a motionless window; exposing the residual lets the caller decide.
+
+### CAN bus
+
+`StdId = (node << 7) | cmd`, 1 Mbps, little-endian floats, `data[4]` as the done flag. 0x01–0x7F
+mirror Dummy command for command; 0x30 onwards is the gripper extension. The node id comes from a
+three-bit DIP switch as `id = value + 1`; ids 1–6 collide with arm joints, so the firmware stops
+TWAI and warns when it sees one.
+
+| cmd | Meaning | cmd | Meaning |
+| --- | --- | --- | --- |
+| `0x01` | enable / disable | `0x21` | read current |
+| `0x03` | set force | `0x22` | read velocity |
+| `0x05` `0x06` `0x07` | set position (immediate / timed / current-limited) | `0x23` | read position |
+| `0x11` | set node id | `0x24` | read offset |
+| `0x12` | set current limit | `0x30` | grip |
+| `0x7E` `0x7F` | restore defaults / reboot | `0x31` `0x32` `0x33` | release / home / status event |
+
+Serial and CAN are not arbitrated; whichever arrives is executed. A host driving one port does not
+need to care.
+
+### Frame of reference and calibration
+
+Calibration values must **not** be stored as multi-turn shaft angles. The MT6816 is a single-turn
+absolute encoder and `full_rotations` starts at zero on every boot, so `shaft_angle` always lands
+back in `[-180, 180]`. Storing values like `open=301.7 / closed=90.9` from the multi-turn frame
+shifts the whole scale by 360° after a reboot, and the opening percentage gets clamped to 0% and
+100% — it looks like the gripper arrived when it has not.
+
+The fix stores the reference alongside: `referenceDeg` records the raw angle at the **open
+mechanical hard stop**, and `motorDeg()` returns `wrap(raw - referenceDeg)` into a travel window
+of `[min(0,span) - 20, +360)`. The window is 360° wide and fully contains the 210.7° travel, so
+physical position maps one-to-one onto travel coordinate regardless of the multi-turn counter.
+Commands are converted back to the raw frame by increment (`raw + (target - current)`) rather than
+by picking the nearest 360° equivalent: with more than 180° of travel, "nearest" drives the motor a
+full turn the wrong way into the opposite hard stop.
+
+Measured travel is **210.7°** (`open=0.0 / closed=-210.7`, open on the high-angle side). The rack
+has a tight spot mid-travel and stalls below 0.10 A, so long moves are boosted to 0.60 A (clamped by `maxcur`) and the
+last 12% of travel falls back to the commanded force to avoid overshooting the grip.
 
 ## Notes worth knowing
 
@@ -173,6 +231,15 @@ M2.
   disabled, so `gpio_get_level()` always returns 0. Reconfigure as `GPIO_MODE_INPUT_OUTPUT`.
 - **The FOC loop overwrites open-loop tests.** `motor.move()` runs every 100 µs, so a voltage
   written from the console is replaced immediately. Open-loop probes pause the loop first.
+- **The rack mechanism does not self-lock.** With the driver unpowered the rack slides under its
+  own weight — one power cycle cost about 8% of travel (~17°). The position at power-up is not
+  trustworthy; run `#HOME` to rebuild the reference, or accept the error.
+- **The position loop has dead-point error.** Near the mechanical end, error reaches several
+  degrees over 210.7° of travel, so an angle threshold alone misfires; a motionless window
+  (displacement ≤ 0.2° across `kStallWindows` samples) is required on top.
+- **Slow stick-slip fakes "motionless".** At 0.05 A the rack moves in jerks and can satisfy the
+  motionless window, reporting arrival early. For low-force commands read the residual angle
+  instead of trusting `ok pos`.
 
 ## License
 

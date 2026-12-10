@@ -52,7 +52,7 @@ dependencies:
       require: private
       version: '>=4.0'
     source:
-      registry_url: https://components.espressif.com
+      registry_url: https://components.espressif.com/
       type: service
     version: 1.5.2
   espressif/iqmath:
@@ -65,12 +65,24 @@ dependencies:
       registry_url: https://components.espressif.com
       type: service
     version: 1.11.0~1
+  espressif/led_strip:
+    component_hash: 027f68f2b57b0dca1d68dff6cc1139d9093825aa808c2bc3ca42bb2ce530fce9
+    dependencies:
+    - name: idf
+      require: private
+      version: '>=5.2'
+    source:
+      registry_url: https://components.espressif.com/
+      type: service
+    version: 3.1.1
   idf:
     source:
       type: idf
     version: 5.4.1
 direct_dependencies:
 - espressif/esp_simplefoc
-manifest_hash: a67c1fda51c8c8595ad67931692b93b3a247ad959e5f102dcd774c3bd6bb8824
+- espressif/i2c_bus
+- espressif/led_strip
+manifest_hash: 30cd99217ef5335ff17a35883072c2a19ce97e5ff79b288c82154932e6caec33
 target: esp32s3
 version: 2.0.0

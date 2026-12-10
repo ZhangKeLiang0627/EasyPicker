@@ -2,6 +2,11 @@
 
 #include <cmath>
 #include <cstdio>
+#include <cstring>
+
+#include "esp_timer.h"
+#include "nvs.h"
+#include "nvs_flash.h"
 
 namespace picker
 {
@@ -9,34 +14,678 @@ namespace picker
     {
         namespace
         {
+            constexpr const char* kTag = "picker";
+            constexpr const char* kNamespace = "picker";
+            constexpr const char* kBlobKey = "config";
+            constexpr uint32_t kBlobMagic = 0x5049434B;
+
+            constexpr float kRadToDeg = 57.2957795131f;
+            constexpr float kDegToRad = 0.01745329252f;
+
+            constexpr float kArriveToleranceDeg = 0.25f;
+            constexpr float kArriveToleranceRatio = 0.01f;
+            constexpr float kRestVelocityRadS = 0.7f;
+            constexpr uint32_t kArriveHoldMs = 80;
+
+            constexpr float kContactVelocityRadS = 1.0f;
+
+            constexpr float kMechanicalEndRatio = 0.02f;
+            constexpr float kSoftLimitRatio = 0.015f;
+            constexpr float kTimeoutAcceptRatio = 0.10f;
+            constexpr float kStallDeg = 0.2f;
+            constexpr float kEndAcceptRatio = 0.10f;
+            constexpr uint32_t kStallSampleMs = 200;
+            constexpr uint32_t kStallStartDelayMs = 400;
+            constexpr uint8_t kStallWindows = 4;
+            constexpr float kEndSnapPercent = 8.0f;
+
+            constexpr float kHoldSpeedRatio = 0.35f;
+            constexpr float kSlipDeg = 0.8f;
+            constexpr float kSlipRatio = 0.05f;
+            constexpr uint32_t kSlipHoldMs = 250;
+
+            constexpr float kMaxTravelVelocityRadS = 9.0f;
+            constexpr uint32_t kMoveTimeoutMarginMs = 1500;
+
+            constexpr float kTravelCurrentA = 0.60f;
+            constexpr float kApproachRatio = 0.12f;
+
+            constexpr float kHomeVelocityRadS = 2.0f;
+            constexpr float kHomeCurrentA = 0.45f;
+            constexpr float kHomePressRatio = 0.35f;
+            constexpr float kHomeStillDeg = 0.3f;
+            constexpr uint32_t kHomeSampleMs = 200;
+            constexpr uint8_t kHomeStillSamples = 3;
+            constexpr uint32_t kHomeStageTimeoutMs = 10000;
+            constexpr float kHomeOvershootDeg = 420.0f;
+
+            constexpr float kMinTravelDeg = 20.0f;
+            constexpr float kMaxTravelDeg = 350.0f;
+            constexpr float kReferenceSlackDeg = 20.0f;
+            constexpr float kFullTurnDeg = 360.0f;
+
+            struct Persisted
+            {
+                uint32_t magic;
+                Config config;
+            };
+
             BoardHooks board = {};
+            ReplySink reply = nullptr;
+            Config cfg = {};
+
             State state = State::disabled;
             ObjectStatus object = ObjectStatus::atTarget;
             FaultCode fault = FaultCode::none;
             bool calibrated = false;
 
-            float readHook(float (*_hook)(), float _fallback)
+            enum class Job : uint8_t
+            {
+                none,
+                move,
+                grip,
+                release,
+                hold,
+            };
+
+            enum class HomePhase : uint8_t
+            {
+                idle,
+                seekingFirst,
+                seekingSecond,
+                settled,
+            };
+
+            Job job = Job::none;
+            HomePhase homePhase = HomePhase::idle;
+            float jobTargetDeg = 0.0f;
+            float jobForceA = 0.0f;
+            float jobVelocityRadS = 0.0f;
+            float appliedCurrentA = 0.0f;
+            float jobTravelDeg = 0.0f;
+            uint32_t jobDeadlineMs = 0;
+            uint32_t jobStartMs = 0;
+            uint32_t settleSinceMs = 0;
+            uint32_t stallSampleMs = 0;
+            float stallSampleDeg = 0.0f;
+            uint8_t stallWindows = 0;
+            float homeFirstDeg = 0.0f;
+            float homeSecondDeg = 0.0f;
+            float homeSampleDeg = 0.0f;
+            uint32_t homeSampleMs = 0;
+            uint32_t homeStageDeadlineMs = 0;
+            uint8_t homeStillSamples = 0;
+
+            bool holding = false;
+            float holdAngleDeg = 0.0f;
+            float holdCurrentA = 0.0f;
+            uint32_t holdDriftSinceMs = 0;
+            uint8_t regripCount = 0;
+
+            uint32_t nowMs()
+            {
+                return static_cast<uint32_t>(esp_timer_get_time() / 1000);
+            }
+
+            void respond(const char* _line)
+            {
+                if (reply != nullptr)
+                {
+                    reply(_line);
+                }
+            }
+
+            float hookValue(float (*_hook)(), float _fallback)
             {
                 return (_hook != nullptr) ? _hook() : _fallback;
+            }
+
+            float rawMotorDeg()
+            {
+                const float radians = hookValue(board.motorAngleRad, NAN);
+                return std::isfinite(radians) ? radians * kRadToDeg : NAN;
+            }
+
+            float wrapDeg(float _value, float _low)
+            {
+                float wrapped = fmodf(_value - _low, kFullTurnDeg);
+                if (wrapped < 0.0f)
+                {
+                    wrapped += kFullTurnDeg;
+                }
+                return wrapped + _low;
+            }
+
+            float travelWindowLowDeg()
+            {
+                const float span = cfg.closedAngleDeg - cfg.openAngleDeg;
+                return fminf(0.0f, span) - kReferenceSlackDeg;
+            }
+
+            float motorDeg()
+            {
+                const float raw = rawMotorDeg();
+                if (!std::isfinite(raw) || !std::isfinite(cfg.referenceDeg))
+                {
+                    return raw;
+                }
+                return wrapDeg(raw - cfg.referenceDeg, travelWindowLowDeg());
+            }
+
+            float toRawDeg(float _travelDeg)
+            {
+                const float rawNow = rawMotorDeg();
+                if (!std::isfinite(rawNow) || !std::isfinite(cfg.referenceDeg))
+                {
+                    return _travelDeg;
+                }
+                const float travelNow = wrapDeg(rawNow - cfg.referenceDeg, travelWindowLowDeg());
+                return rawNow + (_travelDeg - travelNow);
+            }
+
+            float readVelocityRadS()
+            {
+                return hookValue(board.motorVelocityRadS, NAN);
+            }
+
+            float motorCurrentA()
+            {
+                return hookValue(board.motorCurrentA, 0.0f);
+            }
+
+            float clampf(float _value, float _low, float _high)
+            {
+                if (_value < _low)
+                {
+                    return _low;
+                }
+                if (_value > _high)
+                {
+                    return _high;
+                }
+                return _value;
+            }
+
+            float travelSpanDeg()
+            {
+                return cfg.closedAngleDeg - cfg.openAngleDeg;
+            }
+
+            float arriveToleranceDeg()
+            {
+                return fmaxf(kArriveToleranceDeg, fabsf(travelSpanDeg()) * kArriveToleranceRatio);
+            }
+
+            float softOpenAngleDeg()
+            {
+                const float span = travelSpanDeg();
+                return cfg.openAngleDeg + span * kSoftLimitRatio;
+            }
+
+            float angleFromOpening(float _percent)
+            {
+                const float softOpen = softOpenAngleDeg();
+                return softOpen + (cfg.closedAngleDeg - softOpen) * _percent / 100.0f;
+            }
+
+            float openingFromAngle(float _deg)
+            {
+                const float softOpen = softOpenAngleDeg();
+                const float span = cfg.closedAngleDeg - softOpen;
+                if (!std::isfinite(_deg) || fabsf(span) < 1.0f)
+                {
+                    return NAN;
+                }
+                const float raw = (_deg - softOpen) / span * 100.0f;
+                if (raw <= kEndSnapPercent)
+                {
+                    return 0.0f;
+                }
+                if (raw >= 100.0f - kEndSnapPercent)
+                {
+                    return 100.0f;
+                }
+                return raw;
+            }
+
+            void applyDefaults()
+            {
+                cfg.openAngleDeg = 0.0f;
+                cfg.closedAngleDeg = 0.0f;
+                cfg.referenceDeg = NAN;
+                cfg.stallCurrentA = 0.12f;
+                cfg.maxCurrentA = 0.60f;
+                cfg.holdRatio = 0.60f;
+                cfg.defaultForceA = 0.30f;
+                cfg.travelSpeedPercent = 50.0f;
+                cfg.backlashDeg = 0.0f;
+                cfg.torqueNmPerA = 0.05f;
+                cfg.pinionRadiusMm = 4.0f;
+                cfg.openPolarity = 1;
+                cfg.nodeId = 7;
+                cfg.brightnessPercent = 80;
+            }
+
+            void refreshCalibrated()
+            {
+                const float span = fabsf(travelSpanDeg());
+                calibrated = std::isfinite(cfg.openAngleDeg) && std::isfinite(cfg.closedAngleDeg) &&
+                             std::isfinite(cfg.referenceDeg) &&
+                             span >= kMinTravelDeg && span <= kMaxTravelDeg;
+            }
+
+            void stopJob()
+            {
+                job = Job::none;
+                homePhase = HomePhase::idle;
+                settleSinceMs = 0;
+            }
+
+            void clearHolding()
+            {
+                holding = false;
+                holdDriftSinceMs = 0;
+                regripCount = 0;
+            }
+
+            void holdCurrentAngle()
+            {
+                if (board.holdPosition != nullptr)
+                {
+                    board.holdPosition();
+                }
+            }
+
+            void beginMove(float _targetDeg,
+                           float _forceA,
+                           float _speedPercent,
+                           Job _job,
+                           bool _increasingOpening)
+            {
+                const float force = clampf(_forceA, 0.05f, cfg.maxCurrentA);
+                const float speed = clampf(_speedPercent, 5.0f, 100.0f);
+                const float velocityRadS = kMaxTravelVelocityRadS * speed / 100.0f;
+
+                if (board.applyLimits != nullptr)
+                {
+                    board.applyLimits(force, velocityRadS);
+                }
+                if (board.moveToAngleRad != nullptr)
+                {
+                    board.moveToAngleRad(toRawDeg(_targetDeg) * kDegToRad);
+                }
+
+                job = _job;
+                jobTargetDeg = _targetDeg;
+                jobForceA = force;
+                jobVelocityRadS = velocityRadS;
+                appliedCurrentA = force;
+                jobTravelDeg = fabsf(travelSpanDeg());
+                settleSinceMs = 0;
+                state = _increasingOpening ? State::opening : State::closing;
+                object = ObjectStatus::moving;
+
+                const uint32_t startMs = nowMs();
+                const float distanceDeg = fabsf(_targetDeg - motorDeg());
+                const float degPerSecond = fmaxf(velocityRadS * kRadToDeg, 20.0f);
+                jobDeadlineMs = startMs + static_cast<uint32_t>(distanceDeg / degPerSecond * 1000.0f) + kMoveTimeoutMarginMs;
+                jobStartMs = startMs;
+                stallSampleMs = startMs;
+                stallSampleDeg = motorDeg();
+                stallWindows = 0;
+            }
+
+            void printPosition(MotionResult _result, float _targetDeg)
+            {
+                char line[72];
+                const char* prefix = (_result == MotionResult::timeout) ? "error timeout" : "ok";
+                const char* word = (_result == MotionResult::contact) ? "contact" : "pos";
+                snprintf(line, sizeof(line), "%s %s %.1f %.3f %.2f", prefix, word,
+                         static_cast<double>(openingFromAngle(motorDeg())),
+                         static_cast<double>(motorCurrentA()),
+                         static_cast<double>(_targetDeg - motorDeg()));
+                respond(line);
+            }
+
+            void startHolding(float _contactAngleDeg, float _gripForceA)
+            {
+                holding = true;
+                holdAngleDeg = _contactAngleDeg;
+                holdCurrentA = clampf(_gripForceA * cfg.holdRatio, 0.05f, cfg.maxCurrentA);
+                holdDriftSinceMs = 0;
+
+                if (board.applyLimits != nullptr)
+                {
+                    board.applyLimits(holdCurrentA, kMaxTravelVelocityRadS * kHoldSpeedRatio);
+                }
+                if (board.moveToAngleRad != nullptr)
+                {
+                    board.moveToAngleRad(toRawDeg(cfg.closedAngleDeg) * kDegToRad);
+                }
+
+                job = Job::hold;
+                jobTargetDeg = cfg.closedAngleDeg;
+                jobForceA = holdCurrentA;
+                state = State::holding;
+                object = ObjectStatus::contactClose;
+            }
+
+            void finishJob(MotionResult _result, bool _increasingOpening)
+            {
+                const Job finished = job;
+                const float contactAngleDeg = motorDeg();
+                const float targetDeg = jobTargetDeg;
+                const bool wantsGrip = (finished == Job::grip) ||
+                                       (fabsf(targetDeg - cfg.closedAngleDeg) < 0.1f);
+                const float gripForceA = jobForceA;
+                stopJob();
+
+                if (_result == MotionResult::contact)
+                {
+                    object = _increasingOpening ? ObjectStatus::contactOpen : ObjectStatus::contactClose;
+                    state = State::contact;
+                    if (!_increasingOpening && wantsGrip)
+                    {
+                        startHolding(contactAngleDeg, gripForceA);
+                    }
+                }
+                else if (_result == MotionResult::arrived)
+                {
+                    object = ObjectStatus::atTarget;
+                    state = State::idle;
+                }
+                else
+                {
+                    object = ObjectStatus::atTarget;
+                    state = State::idle;
+                    holdCurrentAngle();
+                }
+
+                if (finished == Job::grip || finished == Job::move || finished == Job::release)
+                {
+                    printPosition(_result, targetDeg);
+                }
+            }
+
+            void beginHomeStage(float _rawTargetDeg, uint32_t _nowMs)
+            {
+                if (board.applyLimits != nullptr)
+                {
+                    board.applyLimits(kHomeCurrentA, kHomeVelocityRadS);
+                }
+                if (board.moveToAngleRad != nullptr)
+                {
+                    board.moveToAngleRad(_rawTargetDeg * kDegToRad);
+                }
+                homeStageDeadlineMs = _nowMs + kHomeStageTimeoutMs;
+                homeSampleMs = _nowMs;
+                homeSampleDeg = rawMotorDeg();
+                homeStillSamples = 0;
+                settleSinceMs = 0;
+            }
+
+            void updateHome(uint32_t _nowMs)
+            {
+                if (homePhase == HomePhase::idle)
+                {
+                    return;
+                }
+
+                const float angle = rawMotorDeg();
+                const float current = fabsf(motorCurrentA());
+
+                const bool timedOut = _nowMs >= homeStageDeadlineMs;
+                bool hitEnd = false;
+
+                if (_nowMs - homeSampleMs >= kHomeSampleMs)
+                {
+                    const bool pressing = current >= kHomeCurrentA * kHomePressRatio;
+                    const bool motionless = fabsf(angle - homeSampleDeg) <= kHomeStillDeg;
+                    homeStillSamples = (pressing && motionless) ? static_cast<uint8_t>(homeStillSamples + 1) : 0;
+                    homeSampleDeg = angle;
+                    homeSampleMs = _nowMs;
+                    hitEnd = homeStillSamples >= kHomeStillSamples;
+                }
+
+                if (!hitEnd && !timedOut)
+                {
+                    return;
+                }
+
+                if (homePhase == HomePhase::seekingFirst)
+                {
+                    homeFirstDeg = angle;
+                    homePhase = HomePhase::seekingSecond;
+                    beginHomeStage(angle - kHomeOvershootDeg, _nowMs);
+                    return;
+                }
+
+                homeSecondDeg = angle;
+                stopJob();
+                holdCurrentAngle();
+
+                const float first = homeFirstDeg;
+                const float second = homeSecondDeg;
+                const float span = fabsf(first - second);
+                if (!std::isfinite(span) || span < kMinTravelDeg || span > kMaxTravelDeg)
+                {
+                    state = State::idle;
+                    object = ObjectStatus::atTarget;
+                    char line[80];
+                    snprintf(line, sizeof(line), "error home travel %.1f", static_cast<double>(span));
+                    respond(line);
+                    return;
+                }
+
+                const float low = fminf(first, second);
+                const float high = fmaxf(first, second);
+                const bool openAtHigh = cfg.openPolarity > 0;
+                cfg.referenceDeg = openAtHigh ? high : low;
+                cfg.openAngleDeg = 0.0f;
+                cfg.closedAngleDeg = openAtHigh ? -span : span;
+                refreshCalibrated();
+
+                state = State::idle;
+                object = ObjectStatus::atTarget;
+
+                char line[96];
+                snprintf(line, sizeof(line), "Homed ok %.1f %.1f %.1f",
+                         static_cast<double>(cfg.closedAngleDeg - cfg.openAngleDeg),
+                         static_cast<double>(cfg.openAngleDeg),
+                         static_cast<double>(cfg.closedAngleDeg));
+                respond(line);
+                homePhase = HomePhase::settled;
+                saveConfig();
+            }
+
+            void updateMove(uint32_t _nowMs)
+            {
+                const float angle = motorDeg();
+                const float velocity = readVelocityRadS();
+                const bool increasing = jobTargetDeg > angle;
+
+                if (!std::isfinite(angle))
+                {
+                    finishJob(MotionResult::timeout, increasing);
+                    return;
+                }
+
+                const float error = fabsf(jobTargetDeg - angle);
+
+                const float spanForLimit = fabsf(travelSpanDeg());
+                const float desiredCurrent = (spanForLimit > 1.0f && error > spanForLimit * kApproachRatio)
+                                                 ? fminf(fmaxf(kTravelCurrentA, jobForceA), cfg.maxCurrentA)
+                                                 : jobForceA;
+                if (fabsf(desiredCurrent - appliedCurrentA) > 0.01f && board.applyLimits != nullptr)
+                {
+                    board.applyLimits(desiredCurrent, jobVelocityRadS);
+                    appliedCurrentA = desiredCurrent;
+                }
+
+                const bool atTarget = error <= arriveToleranceDeg() &&
+                                      (!std::isfinite(velocity) || fabsf(velocity) <= kRestVelocityRadS);
+                if (atTarget)
+                {
+                    if (settleSinceMs == 0)
+                    {
+                        settleSinceMs = _nowMs;
+                    }
+                    if ((_nowMs - settleSinceMs) >= kArriveHoldMs)
+                    {
+                        finishJob(MotionResult::arrived, increasing);
+                        return;
+                    }
+                }
+                else
+                {
+                    settleSinceMs = 0;
+                }
+
+                if (_nowMs >= jobDeadlineMs)
+                {
+                    const float span = fabsf(travelSpanDeg());
+                    const float acceptDeg = fmaxf(arriveToleranceDeg(), span * kTimeoutAcceptRatio);
+                    if (error <= acceptDeg && fabsf(velocity) <= kContactVelocityRadS)
+                    {
+                        finishJob(MotionResult::arrived, increasing);
+                    }
+                    else
+                    {
+                        finishJob(MotionResult::timeout, increasing);
+                    }
+                    return;
+                }
+
+                if (_nowMs - jobStartMs >= kStallStartDelayMs && _nowMs - stallSampleMs >= kStallSampleMs)
+                {
+                    const bool motionless = fabsf(angle - stallSampleDeg) <= kStallDeg;
+                    stallWindows = motionless ? static_cast<uint8_t>(stallWindows + 1) : 0;
+                    stallSampleDeg = angle;
+                    stallSampleMs = _nowMs;
+
+                    if (stallWindows >= kStallWindows)
+                    {
+                        const float span = fabsf(travelSpanDeg());
+                        const float endAcceptDeg = fmaxf(arriveToleranceDeg(), span * kEndAcceptRatio);
+                        if (error <= endAcceptDeg)
+                        {
+                            finishJob(MotionResult::arrived, increasing);
+                        }
+                        else
+                        {
+                            finishJob(MotionResult::contact, increasing);
+                        }
+                    }
+                }
+            }
+
+            void updateHold(uint32_t _nowMs)
+            {
+                const float angle = motorDeg();
+                if (!std::isfinite(angle))
+                {
+                    return;
+                }
+
+                const float slipDeg = fmaxf(kSlipDeg, fabsf(travelSpanDeg()) * kSlipRatio);
+                const float openingDirection = (cfg.closedAngleDeg < cfg.openAngleDeg) ? 1.0f : -1.0f;
+                const float driftTowardOpen = (angle - holdAngleDeg) * openingDirection;
+
+                if (driftTowardOpen > slipDeg)
+                {
+                    if (holdDriftSinceMs == 0)
+                    {
+                        holdDriftSinceMs = _nowMs;
+                    }
+                    if ((_nowMs - holdDriftSinceMs) >= kSlipHoldMs)
+                    {
+                        if (regripCount == 0 && state != State::fault)
+                        {
+                            regripCount = 1;
+                            holding = false;
+                            holdDriftSinceMs = 0;
+                            respond("ok slipped regrip");
+                            const float gripForce = clampf(holdCurrentA / cfg.holdRatio, 0.05f, cfg.maxCurrentA);
+                            beginMove(cfg.closedAngleDeg, gripForce, cfg.travelSpeedPercent, Job::grip, false);
+                            return;
+                        }
+
+                        clearHolding();
+                        stopJob();
+                        holdCurrentAngle();
+                        fault = FaultCode::internal;
+                        state = State::fault;
+                        respond("error object lost");
+                        return;
+                    }
+                }
+                else
+                {
+                    holdDriftSinceMs = 0;
+                }
             }
         }
 
         void begin(const BoardHooks& _hooks)
         {
             board = _hooks;
+            applyDefaults();
+            loadConfig();
             state = State::disabled;
             object = ObjectStatus::atTarget;
             fault = FaultCode::none;
+            stopJob();
+        }
+
+        void setReplySink(ReplySink _sink)
+        {
+            reply = _sink;
+        }
+
+        void update()
+        {
+            if (state == State::disabled)
+            {
+                return;
+            }
+            if (board.driverFault != nullptr && board.driverFault())
+            {
+                stopJob();
+                clearHolding();
+                holdCurrentAngle();
+                if (board.disableMotor != nullptr)
+                {
+                    board.disableMotor();
+                }
+                fault = FaultCode::overcurrent;
+                state = State::fault;
+                object = ObjectStatus::atTarget;
+                return;
+            }
+            if (homePhase != HomePhase::idle && homePhase != HomePhase::settled)
+            {
+                updateHome(nowMs());
+                return;
+            }
+            if (job == Job::hold)
+            {
+                updateHold(nowMs());
+                return;
+            }
+            if (job == Job::none)
+            {
+                return;
+            }
+            updateMove(nowMs());
         }
 
         void start()
         {
             fault = FaultCode::none;
             object = ObjectStatus::atTarget;
-            if (board.holdPosition != nullptr)
-            {
-                board.holdPosition();
-            }
+            stopJob();
+            clearHolding();
+            holdCurrentAngle();
             if (board.enableMotor != nullptr)
             {
                 board.enableMotor();
@@ -46,10 +695,9 @@ namespace picker
 
         void stop()
         {
-            if (board.holdPosition != nullptr)
-            {
-                board.holdPosition();
-            }
+            stopJob();
+            clearHolding();
+            holdCurrentAngle();
             if (board.disableMotor != nullptr)
             {
                 board.disableMotor();
@@ -58,15 +706,25 @@ namespace picker
             object = ObjectStatus::atTarget;
         }
 
+        bool isCalibrated()
+        {
+            return calibrated;
+        }
+
+        bool isBusy()
+        {
+            return job != Job::none || (homePhase != HomePhase::idle && homePhase != HomePhase::settled);
+        }
+
         Status status()
         {
             Status result;
             result.state = state;
             result.object = object;
             result.calibrated = calibrated;
-            result.openingPercent = NAN;
-            result.currentA = readHook(board.motorCurrentA, NAN);
-            result.temperatureC = readHook(board.boardTemperatureC, NAN);
+            result.openingPercent = openingFromAngle(motorDeg());
+            result.currentA = motorCurrentA();
+            result.temperatureC = hookValue(board.boardTemperatureC, NAN);
             result.fault = fault;
             return result;
         }
@@ -92,6 +750,277 @@ namespace picker
                 return 0;
             }
             return (static_cast<size_t>(written) < _size) ? static_cast<size_t>(written) : _size - 1;
+        }
+
+        size_t formatConfig(char* _buffer, size_t _size)
+        {
+            if (_buffer == nullptr || _size == 0)
+            {
+                return 0;
+            }
+
+            const int written = snprintf(_buffer,
+                                         _size,
+                                         "cal=%d open=%.1f closed=%.1f force=%.3f maxcur=%.2f "
+                                         "speed=%.0f hold=%.2f polar=%d backlash=%.1f kt=%.3f "
+                                         "radius=%.1f node=%u led=%u",
+                                         calibrated ? 1 : 0,
+                                         static_cast<double>(cfg.openAngleDeg),
+                                         static_cast<double>(cfg.closedAngleDeg),
+                                         static_cast<double>(cfg.defaultForceA),
+                                         static_cast<double>(cfg.maxCurrentA),
+                                         static_cast<double>(cfg.travelSpeedPercent),
+                                         static_cast<double>(cfg.holdRatio),
+                                         static_cast<int>(cfg.openPolarity),
+                                         static_cast<double>(cfg.backlashDeg),
+                                         static_cast<double>(cfg.torqueNmPerA),
+                                         static_cast<double>(cfg.pinionRadiusMm),
+                                         static_cast<unsigned>(cfg.nodeId),
+                                         static_cast<unsigned>(cfg.brightnessPercent));
+            if (written < 0)
+            {
+                return 0;
+            }
+            return (static_cast<size_t>(written) < _size) ? static_cast<size_t>(written) : _size - 1;
+        }
+
+        Config& config()
+        {
+            return cfg;
+        }
+
+        bool loadConfig()
+        {
+            nvs_handle_t handle = 0;
+            if (nvs_open(kNamespace, NVS_READONLY, &handle) != ESP_OK)
+            {
+                refreshCalibrated();
+                return false;
+            }
+
+            Persisted blob = {};
+            size_t length = sizeof(blob);
+            const esp_err_t err = nvs_get_blob(handle, kBlobKey, &blob, &length);
+            nvs_close(handle);
+
+            if (err != ESP_OK || length != sizeof(blob) || blob.magic != kBlobMagic)
+            {
+                refreshCalibrated();
+                return false;
+            }
+
+            cfg = blob.config;
+            refreshCalibrated();
+            return true;
+        }
+
+        bool saveConfig()
+        {
+            nvs_handle_t handle = 0;
+            if (nvs_open(kNamespace, NVS_READWRITE, &handle) != ESP_OK)
+            {
+                return false;
+            }
+
+            Persisted blob = {};
+            blob.magic = kBlobMagic;
+            blob.config = cfg;
+
+            const esp_err_t err = nvs_set_blob(handle, kBlobKey, &blob, sizeof(blob));
+            const esp_err_t commitErr = (err == ESP_OK) ? nvs_commit(handle) : err;
+            nvs_close(handle);
+            return commitErr == ESP_OK;
+        }
+
+        void resetConfig()
+        {
+            applyDefaults();
+            refreshCalibrated();
+        }
+
+        bool setParameter(const char* _key, float _value)
+        {
+            if (_key == nullptr || !std::isfinite(_value))
+            {
+                return false;
+            }
+
+            if (strcmp(_key, "force") == 0)
+            {
+                cfg.defaultForceA = clampf(_value, 0.05f, cfg.maxCurrentA);
+            }
+            else if (strcmp(_key, "maxcur") == 0)
+            {
+                cfg.maxCurrentA = clampf(_value, 0.05f, 1.20f);
+            }
+            else if (strcmp(_key, "speed") == 0)
+            {
+                cfg.travelSpeedPercent = clampf(_value, 5.0f, 100.0f);
+            }
+            else if (strcmp(_key, "hold") == 0)
+            {
+                cfg.holdRatio = clampf(_value, 0.20f, 1.0f);
+            }
+            else if (strcmp(_key, "polar") == 0)
+            {
+                if (_value == 0.0f)
+                {
+                    return false;
+                }
+                cfg.openPolarity = (_value > 0.0f) ? 1 : -1;
+                if (calibrated)
+                {
+                    const float span = fabsf(travelSpanDeg());
+                    cfg.closedAngleDeg = (cfg.openPolarity > 0) ? -span : span;
+                }
+            }
+            else if (strcmp(_key, "backlash") == 0)
+            {
+                cfg.backlashDeg = clampf(_value, 0.0f, 20.0f);
+            }
+            else if (strcmp(_key, "kt") == 0)
+            {
+                cfg.torqueNmPerA = clampf(_value, 0.001f, 1.0f);
+            }
+            else if (strcmp(_key, "radius") == 0)
+            {
+                cfg.pinionRadiusMm = clampf(_value, 0.5f, 50.0f);
+            }
+            else if (strcmp(_key, "node") == 0)
+            {
+                if (_value < 1.0f || _value > 15.0f)
+                {
+                    return false;
+                }
+                cfg.nodeId = static_cast<uint8_t>(_value);
+            }
+            else if (strcmp(_key, "led") == 0)
+            {
+                cfg.brightnessPercent = static_cast<uint8_t>(clampf(_value, 0.0f, 100.0f));
+            }
+            else if (strcmp(_key, "stall") == 0)
+            {
+                cfg.stallCurrentA = clampf(_value, 0.02f, 0.50f);
+            }
+            else
+            {
+                return false;
+            }
+
+            refreshCalibrated();
+            return true;
+        }
+
+        float openingPercent()
+        {
+            return openingFromAngle(motorDeg());
+        }
+
+        float motorAngleDeg()
+        {
+            return motorDeg();
+        }
+
+        float motorVelocityRadS()
+        {
+            return readVelocityRadS();
+        }
+
+        MotionResult calibrate()
+        {
+            if (state == State::disabled)
+            {
+                return MotionResult::rejected;
+            }
+            if (isBusy())
+            {
+                return MotionResult::rejected;
+            }
+
+            stopJob();
+            state = State::closing;
+            object = ObjectStatus::moving;
+            homePhase = HomePhase::seekingFirst;
+
+            const uint32_t now = nowMs();
+            beginHomeStage(rawMotorDeg() + kHomeOvershootDeg, now);
+            return MotionResult::accepted;
+        }
+
+        MotionResult moveTo(float _openingPercent, float _forceA, float _speedPercent)
+        {
+            if (state == State::disabled)
+            {
+                return MotionResult::rejected;
+            }
+            if (!calibrated)
+            {
+                return MotionResult::notCalibrated;
+            }
+            if (job == Job::hold)
+            {
+                clearHolding();
+                stopJob();
+            }
+            if (isBusy())
+            {
+                return MotionResult::rejected;
+            }
+
+            const float percent = clampf(_openingPercent, 0.0f, 100.0f);
+            const float currentOpening = openingFromAngle(motorDeg());
+            const bool increasing = !std::isfinite(currentOpening) || (percent > currentOpening);
+
+            beginMove(angleFromOpening(percent), _forceA, _speedPercent, Job::move, increasing);
+            return MotionResult::accepted;
+        }
+
+        MotionResult grip(float _forceA)
+        {
+            if (state == State::disabled)
+            {
+                return MotionResult::rejected;
+            }
+            if (!calibrated)
+            {
+                return MotionResult::notCalibrated;
+            }
+            if (job == Job::hold)
+            {
+                clearHolding();
+                stopJob();
+            }
+            if (isBusy())
+            {
+                return MotionResult::rejected;
+            }
+
+            beginMove(cfg.closedAngleDeg, _forceA, cfg.travelSpeedPercent, Job::grip, false);
+            return MotionResult::accepted;
+        }
+
+        MotionResult release()
+        {
+            if (state == State::disabled)
+            {
+                return MotionResult::rejected;
+            }
+            if (!calibrated)
+            {
+                return MotionResult::notCalibrated;
+            }
+            if (job == Job::hold)
+            {
+                clearHolding();
+                stopJob();
+            }
+            if (isBusy())
+            {
+                return MotionResult::rejected;
+            }
+
+            beginMove(softOpenAngleDeg(), cfg.defaultForceA, cfg.travelSpeedPercent, Job::release, true);
+            return MotionResult::accepted;
         }
     }
 }

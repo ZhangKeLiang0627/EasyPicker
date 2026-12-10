@@ -14,12 +14,16 @@
 #include "esp_adc/adc_oneshot.h"
 
 #include "esp_simplefoc.h"
+#include "nvs_flash.h"
 
 #include "mt6816_sensor.h"
 #include "current_sense/LowsideCurrentSense.h"
 
 #include "picker_gripper.h"
 #include "picker_proto.h"
+#include "picker_led.h"
+#include "picker_imu.h"
+#include "picker_can.h"
 
 namespace
 {
@@ -38,6 +42,16 @@ namespace
 
     constexpr gpio_num_t kPinCurrentA = GPIO_NUM_1;
     constexpr gpio_num_t kPinCurrentB = GPIO_NUM_2;
+
+    constexpr gpio_num_t kPinLedData = GPIO_NUM_14;
+    constexpr uint16_t kLedCount = 24;
+    constexpr int kPinI2cSda = 4;
+    constexpr int kPinI2cScl = 5;
+    constexpr gpio_num_t kPinDip1 = GPIO_NUM_40;
+    constexpr gpio_num_t kPinDip2 = GPIO_NUM_41;
+    constexpr gpio_num_t kPinDip4 = GPIO_NUM_42;
+    constexpr gpio_num_t kPinCanTx = GPIO_NUM_6;
+    constexpr gpio_num_t kPinCanRx = GPIO_NUM_7;
 
     constexpr int kPolePairs = 7;
     constexpr float kSupplyVoltage = 12.0f;
@@ -686,7 +700,7 @@ namespace
                 {
                     // Same story: PID_velocity.limit is what actually bounds the torque
                     // request under foc_current, and only updateCurrentLimit() refreshes it.
-                    const float cap = (value >= 0.0f && value <= 5.0f) ? value : motor.current_limit;
+                    const float cap = (value > 0.0f && value <= 5.0f) ? value : motor.current_limit;
                     motor.updateCurrentLimit(cap);
                     printf("ilim=%.2fA -> velocity PID limit %.2fA\n",
                            motor.current_limit, motor.PID_velocity.limit);
@@ -1062,9 +1076,26 @@ namespace
         targetValue = motor.shaft_angle;
     }
 
-    float pickerMotorAngleDeg()
+    void pickerMoveToAngleRad(float _shaftTargetRad)
     {
-        return motor.shaft_angle * 57.2957795f;
+        applyMode(MotionControlType::angle);
+        targetValue = _shaftTargetRad;
+    }
+
+    void pickerApplyLimits(float _currentLimitA, float _velocityLimitRadS)
+    {
+        motor.updateCurrentLimit(_currentLimitA);
+        motor.updateVelocityLimit(_velocityLimitRadS);
+    }
+
+    float pickerMotorAngleRad()
+    {
+        return motor.shaft_angle;
+    }
+
+    float pickerMotorVelocityRadS()
+    {
+        return motor.shaft_velocity;
     }
 
     float pickerMotorCurrentA()
@@ -1075,6 +1106,77 @@ namespace
     float pickerBoardTemperatureC()
     {
         return NAN;
+    }
+
+    void pickerTask(void*)
+    {
+        while (true)
+        {
+            picker::gripper::update();
+            picker::imu::poll();
+            picker::can::poll();
+
+            const picker::gripper::Status live = picker::gripper::status();
+            if (!picker::led::isManual())
+            {
+                switch (live.state)
+                {
+                    case picker::gripper::State::disabled:
+                        picker::led::setMode(picker::led::Mode::off);
+                        break;
+                    case picker::gripper::State::idle:
+                        picker::led::setMode(picker::led::Mode::idle);
+                        break;
+                    case picker::gripper::State::closing:
+                    case picker::gripper::State::opening:
+                        picker::led::setMode(picker::led::Mode::moving);
+                        break;
+                    case picker::gripper::State::contact:
+                    case picker::gripper::State::holding:
+                        picker::led::setMode(picker::led::Mode::holding);
+                        break;
+                    case picker::gripper::State::fault:
+                        picker::led::setMode(picker::led::Mode::fault);
+                        break;
+                }
+            }
+            picker::led::setProgress(live.openingPercent);
+            picker::led::update();
+
+            vTaskDelay(pdMS_TO_TICKS(10));
+        }
+    }
+
+    uint8_t readDipValue()
+    {
+        gpio_config_t config = {};
+        config.pin_bit_mask = (1ULL << kPinDip1) | (1ULL << kPinDip2) | (1ULL << kPinDip4);
+        config.mode = GPIO_MODE_INPUT;
+        config.pull_up_en = GPIO_PULLUP_ENABLE;
+        config.pull_down_en = GPIO_PULLDOWN_DISABLE;
+        config.intr_type = GPIO_INTR_DISABLE;
+        gpio_config(&config);
+        vTaskDelay(pdMS_TO_TICKS(5));
+
+        uint8_t value = 0;
+        if (gpio_get_level(kPinDip1) == 0)
+        {
+            value |= 0x01;
+        }
+        if (gpio_get_level(kPinDip2) == 0)
+        {
+            value |= 0x02;
+        }
+        if (gpio_get_level(kPinDip4) == 0)
+        {
+            value |= 0x04;
+        }
+        return value;
+    }
+
+    bool pickerDriverFault()
+    {
+        return gpio_get_level(kPinNFault) == 0;
     }
 
     void pickerReply(const char* _line)
@@ -1132,6 +1234,17 @@ extern "C" void app_main(void)
     vTaskDelay(pdMS_TO_TICKS(200));
 
     ESP_LOGI(kTag, "ESP-IDF SimpleFOC port starting");
+
+    esp_err_t nvsResult = nvs_flash_init();
+    if (nvsResult == ESP_ERR_NVS_NO_FREE_PAGES || nvsResult == ESP_ERR_NVS_NEW_VERSION_FOUND)
+    {
+        nvs_flash_erase();
+        nvsResult = nvs_flash_init();
+    }
+    if (nvsResult != ESP_OK)
+    {
+        ESP_LOGW(kTag, "nvs init failed: %s, gripper config will not persist", esp_err_to_name(nvsResult));
+    }
 
     if (encoder.begin() != ESP_OK)
     {
@@ -1230,15 +1343,42 @@ extern "C" void app_main(void)
         pickerEnableMotor,
         pickerDisableMotor,
         pickerHoldPosition,
-        pickerMotorAngleDeg,
+        pickerMoveToAngleRad,
+        pickerApplyLimits,
+        pickerMotorAngleRad,
+        pickerMotorVelocityRadS,
         pickerMotorCurrentA,
         pickerBoardTemperatureC,
+        pickerDriverFault,
     };
     picker::gripper::begin(pickerHooks);
     picker::proto::begin(pickerReply);
 
+    const uint8_t dipValue = readDipValue();
+    const uint8_t nodeId = static_cast<uint8_t>(dipValue + 1);
+    picker::gripper::config().nodeId = nodeId;
+    ESP_LOGI(kTag, "dip=%u node id=%u%s", static_cast<unsigned>(dipValue), static_cast<unsigned>(nodeId),
+             (nodeId <= 6) ? " (conflicts with arm joint 1-6)" : "");
+
+    picker::led::setBrightness(picker::gripper::config().brightnessPercent);
+    if (!picker::led::begin(static_cast<int>(kPinLedData), kLedCount))
+    {
+        ESP_LOGW(kTag, "led strip unavailable");
+    }
+    if (!picker::imu::begin(kPinI2cSda, kPinI2cScl))
+    {
+        ESP_LOGW(kTag, "imu unavailable");
+    }
+
+    if (picker::can::begin(kPinCanTx, kPinCanRx, 1000000, nodeId) && nodeId <= 6)
+    {
+        ESP_LOGW(kTag, "can stopped: node %u would collide with an arm joint", static_cast<unsigned>(nodeId));
+        picker::can::stop();
+    }
+
     xTaskCreatePinnedToCore(focTask, "foc", 8192, nullptr, 20, &focTaskHandle, 1);
     xTaskCreatePinnedToCore(consoleTask, "console", 4096, nullptr, 5, nullptr, 0);
+    xTaskCreatePinnedToCore(pickerTask, "picker", 3072, nullptr, 4, nullptr, 0);
 
     ESP_LOGI(kTag, "ready, type h for commands");
 }

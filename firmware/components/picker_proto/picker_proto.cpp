@@ -1,9 +1,14 @@
 #include "picker_proto.h"
 
 #include "picker_gripper.h"
+#include "picker_can.h"
+#include "picker_imu.h"
+#include "picker_led.h"
 
 #include <cctype>
+#include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 namespace picker
@@ -15,8 +20,9 @@ namespace picker
             LineSink sink = nullptr;
 
             constexpr size_t kKeywordMax = 16;
-            constexpr size_t kPayloadMax = 96;
-            constexpr size_t kReplyMax = 120;
+            constexpr size_t kPayloadMax = 192;
+            constexpr size_t kReplyMax = 220;
+            constexpr int kArgMax = 3;
 
             void respond(const char* _text)
             {
@@ -26,10 +32,11 @@ namespace picker
                 }
             }
 
-            void readKeyword(const char* _line, char* _keyword, size_t _size)
+            size_t readKeyword(const char* _line, char* _keyword, size_t _size)
             {
                 size_t written = 0;
-                for (size_t i = 1; _line[i] != '\0' && _line[i] != ' ' && _line[i] != ','; ++i)
+                size_t i = 1;
+                for (; _line[i] != '\0' && _line[i] != ' ' && _line[i] != ','; ++i)
                 {
                     if (written + 1 >= _size)
                     {
@@ -38,6 +45,34 @@ namespace picker
                     _keyword[written++] = static_cast<char>(toupper(static_cast<unsigned char>(_line[i])));
                 }
                 _keyword[written] = '\0';
+                return i;
+            }
+
+            const char* skipSeparators(const char* _text)
+            {
+                while (*_text == ' ' || *_text == ',' || *_text == '\t')
+                {
+                    ++_text;
+                }
+                return _text;
+            }
+
+            int readFloats(const char* _text, float* _values, int _max)
+            {
+                int count = 0;
+                const char* cursor = skipSeparators(_text);
+                while (count < _max && *cursor != '\0')
+                {
+                    char* end = nullptr;
+                    const double parsed = strtod(cursor, &end);
+                    if (end == cursor)
+                    {
+                        break;
+                    }
+                    _values[count++] = static_cast<float>(parsed);
+                    cursor = skipSeparators(end);
+                }
+                return count;
             }
 
             void handleControl(const char* _keyword)
@@ -63,30 +98,287 @@ namespace picker
                 respond("error unknown control");
             }
 
-            void handleQuery(const char* _keyword)
+            void handleStatus()
+            {
+                char payload[kPayloadMax];
+                gripper::formatStatus(gripper::status(), payload, sizeof(payload));
+
+                char line[kReplyMax];
+                snprintf(line, sizeof(line), "ok %s", payload);
+                respond(line);
+            }
+
+            void handleGetPos()
+            {
+                char line[96];
+                snprintf(line, sizeof(line), "ok %.1f %.1f",
+                         static_cast<double>(gripper::openingPercent()),
+                         static_cast<double>(gripper::motorAngleDeg()));
+                respond(line);
+            }
+
+            void handleConfig()
+            {
+                char payload[kPayloadMax];
+                gripper::formatConfig(payload, sizeof(payload));
+
+                char line[kReplyMax];
+                snprintf(line, sizeof(line), "ok %s", payload);
+                respond(line);
+            }
+
+            void handleParam(const char* _args)
+            {
+                char key[16] = {};
+                size_t written = 0;
+                const char* cursor = skipSeparators(_args);
+                if (*cursor == '\0')
+                {
+                    handleConfig();
+                    return;
+                }
+                for (; *cursor != '\0' && *cursor != ' ' && *cursor != ','; ++cursor)
+                {
+                    if (written + 1 >= sizeof(key))
+                    {
+                        break;
+                    }
+                    key[written++] = static_cast<char>(tolower(static_cast<unsigned char>(*cursor)));
+                }
+                key[written] = '\0';
+
+                float values[1] = {};
+                const int count = readFloats(cursor, values, 1);
+                if (count < 1)
+                {
+                    respond("error param needs value");
+                    return;
+                }
+                if (!gripper::setParameter(key, values[0]))
+                {
+                    respond("error unknown param");
+                    return;
+                }
+
+                char line[96];
+                snprintf(line, sizeof(line), "ok %s=%.3f", key, static_cast<double>(values[0]));
+                respond(line);
+            }
+
+            void respondRejected()
+            {
+                if (gripper::status().state == gripper::State::disabled)
+                {
+                    respond("error disabled");
+                    return;
+                }
+                respond("error busy");
+            }
+
+            void handleQuery(const char* _keyword, const char* _args)
             {
                 if (strcmp(_keyword, "STATUS") == 0)
                 {
-                    char payload[kPayloadMax];
-                    gripper::formatStatus(gripper::status(), payload, sizeof(payload));
+                    handleStatus();
+                    return;
+                }
+                if (strcmp(_keyword, "NODE") == 0)
+                {
+                    char line[64];
+                    snprintf(line, sizeof(line), "ok node=%u",
+                             static_cast<unsigned>(gripper::config().nodeId));
+                    respond(line);
+                    return;
+                }
+                if (strcmp(_keyword, "CAN") == 0)
+                {
+                    float values[1] = {};
+                    const int count = readFloats(_args, values, 1);
+                    if (count >= 1)
+                    {
+                        const int requested = static_cast<int>(values[0]);
+                        if (requested < 1 || requested > 15)
+                        {
+                            respond("error node out of range");
+                            return;
+                        }
+                        gripper::config().nodeId = static_cast<uint8_t>(requested);
+                        const bool ok = can::restart(static_cast<uint8_t>(requested));
+                        respond(ok ? "ok can restarted" : "error can restart failed");
+                        return;
+                    }
 
-                    char reply[kReplyMax];
-                    snprintf(reply, sizeof(reply), "ok %s", payload);
-                    respond(reply);
+                    char payload[kPayloadMax];
+                    can::formatInfo(payload, sizeof(payload));
+
+                    char line[kReplyMax];
+                    snprintf(line, sizeof(line), "ok %s", payload);
+                    respond(line);
+                    return;
+                }
+                if (strcmp(_keyword, "IMU") == 0)
+                {
+                    char payload[kPayloadMax];
+                    imu::formatInfo(payload, sizeof(payload));
+
+                    char line[kReplyMax];
+                    snprintf(line, sizeof(line), "ok %s", payload);
+                    respond(line);
+                    return;
+                }
+                if (strcmp(_keyword, "IMUREG") == 0)
+                {
+                    char payload[kPayloadMax];
+                    imu::formatRegisters(payload, sizeof(payload));
+
+                    char line[kReplyMax];
+                    snprintf(line, sizeof(line), "ok %s", payload);
+                    respond(line);
+                    return;
+                }
+                if (strcmp(_keyword, "TAP") == 0)
+                {
+                    respond(imu::tapped() ? "ok tap" : "ok still");
+                    return;
+                }
+                if (strcmp(_keyword, "LED") == 0)
+                {
+                    float rgb[3] = {};
+                    const int count = readFloats(_args, rgb, 3);
+                    if (count == 1 && rgb[0] <= 0.0f)
+                    {
+                        led::setMode(led::Mode::idle);
+                        respond("ok led auto");
+                        return;
+                    }
+                    if (count < 3)
+                    {
+                        char payload[kPayloadMax];
+                        led::formatInfo(payload, sizeof(payload));
+
+                        char line[kReplyMax];
+                        snprintf(line, sizeof(line), "ok %s", payload);
+                        respond(line);
+                        return;
+                    }
+
+                    led::setManual(static_cast<uint8_t>(rgb[0]),
+                                   static_cast<uint8_t>(rgb[1]),
+                                   static_cast<uint8_t>(rgb[2]));
+                    respond("ok led manual");
+                    return;
+                }
+                if (strcmp(_keyword, "GETPOS") == 0 || strcmp(_keyword, "POS") == 0)
+                {
+                    handleGetPos();
+                    return;
+                }
+                if (strcmp(_keyword, "CONFIG") == 0)
+                {
+                    handleConfig();
+                    return;
+                }
+                if (strcmp(_keyword, "PARAM") == 0)
+                {
+                    handleParam(_args);
+                    return;
+                }
+                if (strcmp(_keyword, "SAVE") == 0)
+                {
+                    respond(gripper::saveConfig() ? "Saved ok" : "error save failed");
+                    return;
+                }
+                if (strcmp(_keyword, "RESET") == 0)
+                {
+                    gripper::resetConfig();
+                    respond("Reset ok");
+                    return;
+                }
+                if (strcmp(_keyword, "HOME") == 0)
+                {
+                    const gripper::MotionResult result = gripper::calibrate();
+                    if (result == gripper::MotionResult::accepted)
+                    {
+                        respond("ok homing");
+                    }
+                    else if (result == gripper::MotionResult::rejected)
+                    {
+                        respond("error home needs idle motor");
+                    }
+                    else
+                    {
+                        respond("error home failed");
+                    }
+                    return;
+                }
+                if (strcmp(_keyword, "GRIP") == 0)
+                {
+                    float values[1] = {};
+                    const int count = readFloats(_args, values, 1);
+                    const float force = (count > 0) ? values[0] : gripper::config().defaultForceA;
+                    const gripper::MotionResult result = gripper::grip(force);
+                    if (result == gripper::MotionResult::accepted)
+                    {
+                        return;
+                    }
+                    if (result == gripper::MotionResult::notCalibrated)
+                    {
+                        respond("error not calibrated");
+                        return;
+                    }
+                    respondRejected();
+                    return;
+                }
+                if (strcmp(_keyword, "RELEASE") == 0)
+                {
+                    const gripper::MotionResult result = gripper::release();
+                    if (result == gripper::MotionResult::accepted)
+                    {
+                        return;
+                    }
+                    if (result == gripper::MotionResult::notCalibrated)
+                    {
+                        respond("error not calibrated");
+                        return;
+                    }
+                    respondRejected();
                     return;
                 }
                 respond("error unknown query");
             }
 
-            void handleMotion()
+            void handleMotion(const char* _args)
             {
-                respond("error motion not implemented");
+                float values[kArgMax] = {};
+
+                const int count = readFloats(_args, values, kArgMax);
+                if (count < 1)
+                {
+                    respond("error motion needs opening");
+                    return;
+                }
+
+                const float force = (count > 1) ? values[1] : gripper::config().defaultForceA;
+                const float speed = (count > 2) ? values[2] : gripper::config().travelSpeedPercent;
+
+                const gripper::MotionResult result = gripper::moveTo(values[0], force, speed);
+                if (result == gripper::MotionResult::accepted)
+                {
+                    return;
+                }
+                if (result == gripper::MotionResult::notCalibrated)
+                {
+                    respond("error not calibrated");
+                    return;
+                }
+                respondRejected();
             }
         }
 
         void begin(LineSink _sink)
         {
             sink = _sink;
+            gripper::setReplySink(_sink);
         }
 
         bool handleLine(const char* _line)
@@ -103,7 +395,8 @@ namespace picker
             }
 
             char keyword[kKeywordMax];
-            readKeyword(_line, keyword, sizeof(keyword));
+            const size_t consumed = readKeyword(_line, keyword, sizeof(keyword));
+            const char* args = _line + consumed;
 
             switch (kind)
             {
@@ -111,10 +404,10 @@ namespace picker
                     handleControl(keyword);
                     break;
                 case '#':
-                    handleQuery(keyword);
+                    handleQuery(keyword, args);
                     break;
                 default:
-                    handleMotion();
+                    handleMotion(_line + 1);
                     break;
             }
             return true;
