@@ -61,6 +61,7 @@ namespace picker
 
             constexpr float kMinTravelDeg = 20.0f;
             constexpr float kMaxTravelDeg = 350.0f;
+            constexpr uint8_t kEncoderFaultSamples = 5;
             constexpr float kReferenceSlackDeg = 20.0f;
             constexpr float kFullTurnDeg = 360.0f;
 
@@ -115,6 +116,7 @@ namespace picker
             uint32_t homeSampleMs = 0;
             uint32_t homeStageDeadlineMs = 0;
             uint8_t homeStillSamples = 0;
+            uint8_t invalidAngleSamples = 0;
 
             bool holding = false;
             float holdAngleDeg = 0.0f;
@@ -302,7 +304,8 @@ namespace picker
                            Job _job,
                            bool _increasingOpening)
             {
-                const float force = clampf(_forceA, 0.05f, cfg.maxCurrentA);
+                const float minForce = fminf(cfg.stallCurrentA, cfg.maxCurrentA);
+                const float force = clampf(_forceA, minForce, cfg.maxCurrentA);
                 const float speed = clampf(_speedPercent, 5.0f, 100.0f);
                 const float velocityRadS = kMaxTravelVelocityRadS * speed / 100.0f;
 
@@ -662,6 +665,17 @@ namespace picker
                 object = ObjectStatus::atTarget;
                 return;
             }
+            if (!std::isfinite(motorDeg()))
+            {
+                if (invalidAngleSamples < kEncoderFaultSamples)
+                {
+                    ++invalidAngleSamples;
+                    return;
+                }
+                reportFault(FaultCode::encoder);
+                return;
+            }
+            invalidAngleSamples = 0;
             if (homePhase != HomePhase::idle && homePhase != HomePhase::settled)
             {
                 updateHome(nowMs());
@@ -677,6 +691,20 @@ namespace picker
                 return;
             }
             updateMove(nowMs());
+        }
+
+        void reportFault(FaultCode _code)
+        {
+            stopJob();
+            clearHolding();
+            holdCurrentAngle();
+            if (board.disableMotor != nullptr)
+            {
+                board.disableMotor();
+            }
+            fault = _code;
+            state = State::fault;
+            object = ObjectStatus::atTarget;
         }
 
         void start()
@@ -709,6 +737,16 @@ namespace picker
         bool isCalibrated()
         {
             return calibrated;
+        }
+
+        float forceNewton(float _ampere)
+        {
+            const float radiusM = cfg.pinionRadiusMm * 0.001f;
+            if (!(radiusM > 0.0f))
+            {
+                return NAN;
+            }
+            return cfg.torqueNmPerA * _ampere / radiusM;
         }
 
         bool isBusy()
@@ -762,6 +800,7 @@ namespace picker
             const int written = snprintf(_buffer,
                                          _size,
                                          "cal=%d open=%.1f closed=%.1f force=%.3f maxcur=%.2f "
+                                         "stall=%.3f "
                                          "speed=%.0f hold=%.2f polar=%d backlash=%.1f kt=%.3f "
                                          "radius=%.1f node=%u led=%u",
                                          calibrated ? 1 : 0,
@@ -769,6 +808,7 @@ namespace picker
                                          static_cast<double>(cfg.closedAngleDeg),
                                          static_cast<double>(cfg.defaultForceA),
                                          static_cast<double>(cfg.maxCurrentA),
+                                         static_cast<double>(cfg.stallCurrentA),
                                          static_cast<double>(cfg.travelSpeedPercent),
                                          static_cast<double>(cfg.holdRatio),
                                          static_cast<int>(cfg.openPolarity),
@@ -852,6 +892,10 @@ namespace picker
             else if (strcmp(_key, "maxcur") == 0)
             {
                 cfg.maxCurrentA = clampf(_value, 0.05f, 1.20f);
+            }
+            else if (strcmp(_key, "stallcur") == 0)
+            {
+                cfg.stallCurrentA = clampf(_value, 0.02f, cfg.maxCurrentA);
             }
             else if (strcmp(_key, "speed") == 0)
             {

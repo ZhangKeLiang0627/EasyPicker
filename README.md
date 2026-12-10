@@ -162,18 +162,21 @@ still takes the tuning path above.
 | `#HOME` | two-stage hard-stop calibration, result written to NVS | `ok homing` → `Homed ok <span> <open> <closed>` |
 | `#STATUS` | state / object / opening / iq / temperature / fault | `ok <state> <obj> <open> <iq> <t> <fault>` |
 | `#GETPOS` | opening and current angle | `ok <open> <deg>` |
+| `#FORCE [A]` | convert current to grip force (N), defaults to `force` | `ok cur=<A> force=<N>` |
 | `#CONFIG` `#PARAM` | full parameter table | `ok cal=.. open=.. closed=.. …` |
 | `#PARAM <k> <v>` | set one parameter (RAM only) | `ok <k>=<v>` |
 | `#SAVE` `#RESET` | persist to NVS / restore defaults | `Saved ok` `Reset ok` |
 | `#NODE` | node id from the DIP switch | `ok node=N` |
-| `#CAN [id]` | status / switch node and restart TWAI at runtime | `ok can run=.. busoff=.. node=.. rx=.. tx=.. err=..` |
+| `#CAN [id]` | status / switch node and restart TWAI at runtime (**volatile**, reverts to the DIP value on boot) | `ok can run=.. busoff=.. node=.. rx=.. tx=.. err=..` |
 | `#LED r,g,b` / `#LED 0` | lock a colour manually / hand back to the state machine | `ok led manual` `ok led auto` |
 | `#IMU` `#IMUREG` `#TAP` | attitude / raw registers / tap | `ok imu=…` `ok tap` `ok still` |
 
 `#STATUS` values: state `0 disabled 1 idle 2 closing 3 contact 4 holding 5 opening 6 fault`;
 obj `0 moving 1 contact-open 2 contact-close 3 atTarget`; fault `0x00 none 0x08
 overtemperature 0x09 command timeout 0x0A undervoltage 0x0C internal 0x0D encoder 0x0E
-overcurrent`. `#PARAM` keys: `force maxcur speed hold polar backlash kt radius node led`.
+overcurrent`. `#PARAM` keys: `force maxcur stallcur speed hold polar backlash kt radius node led`.
+`stall` in `#CONFIG` is the force floor: anything smaller is raised to it, so the rack is not
+mistaken for "blocked" in its low-speed stick-slip region.
 
 The third field of a `>` reply is the **remaining angle** (signed). Over a short travel the
 position loop has steady-state error near the dead point, so "arrived" and "blocked" can only be
@@ -195,8 +198,15 @@ TWAI and warns when it sees one.
 | `0x12` | set current limit | `0x30` | grip |
 | `0x7E` `0x7F` | restore defaults / reboot | `0x31` `0x32` `0x33` | release / home / status event |
 
-Serial and CAN are not arbitrated; whichever arrives is executed. A host driving one port does not
-need to care.
+`0x33` is not a plain query: whenever state, object status or fault code changes the firmware
+pushes an 8-byte frame `state obj cal fault open current(mA, int16) temp`.
+
+The CAN silence timeout only faults (`0x09`) when the link drops **mid-move**: 1 s without a frame
+addressed to this node disables the driver and latches the fault. It is deliberately not checked
+while idle or holding — otherwise a host that stops streaming would drop whatever the jaws hold.
+
+Serial and CAN are not arbitrated; whichever arrives is executed. The node id is owned by the DIP
+switch: both `#CAN <id>` and CAN `0x11` are volatile overrides that revert on reboot.
 
 ### Frame of reference and calibration
 
@@ -213,6 +223,10 @@ physical position maps one-to-one onto travel coordinate regardless of the multi
 Commands are converted back to the raw frame by increment (`raw + (target - current)`) rather than
 by picking the nearest 360° equivalent: with more than 180° of travel, "nearest" drives the motor a
 full turn the wrong way into the opposite hard stop.
+
+Grip force is computed from `kt` (N·m/A) and `radius` (mm); `#FORCE` reports it in newtons. With
+the default `kt=0.050 / radius=4.0`, 0.30 A is about 3.75 N — set `radius` to the real pinion
+pitch radius.
 
 Measured travel is **210.7°** (`open=0.0 / closed=-210.7`, open on the high-angle side). The rack
 has a tight spot mid-travel and stalls below 0.10 A, so long moves are boosted to 0.60 A (clamped by `maxcur`) and the

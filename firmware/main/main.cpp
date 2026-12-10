@@ -1110,13 +1110,43 @@ namespace
 
     void pickerTask(void*)
     {
+        picker::gripper::State lastState = picker::gripper::State::disabled;
+        picker::gripper::ObjectStatus lastObject = picker::gripper::ObjectStatus::atTarget;
+        picker::gripper::FaultCode lastFault = picker::gripper::FaultCode::none;
+        uint8_t lastBrightness = 0;
+
         while (true)
         {
             picker::gripper::update();
             picker::imu::poll();
             picker::can::poll();
 
+            if (picker::can::silenceExpired())
+            {
+                const picker::gripper::Status moving = picker::gripper::status();
+                const bool isMoving = moving.state == picker::gripper::State::closing ||
+                                      moving.state == picker::gripper::State::opening;
+                picker::can::disarmSilence();
+                if (isMoving)
+                {
+                    ESP_LOGW(kTag, "can silent while moving: faulting");
+                    picker::gripper::reportFault(picker::gripper::FaultCode::commandTimeout);
+                }
+            }
+
             const picker::gripper::Status live = picker::gripper::status();
+            if (live.state != lastState || live.object != lastObject || live.fault != lastFault)
+            {
+                lastState = live.state;
+                lastObject = live.object;
+                lastFault = live.fault;
+                picker::can::sendStatusEvent();
+            }
+            if (lastBrightness != picker::gripper::config().brightnessPercent)
+            {
+                lastBrightness = picker::gripper::config().brightnessPercent;
+                picker::led::setBrightness(lastBrightness);
+            }
             if (!picker::led::isManual())
             {
                 switch (live.state)

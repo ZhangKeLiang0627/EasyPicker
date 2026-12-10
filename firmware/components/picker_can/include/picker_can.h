@@ -26,5 +26,7 @@ namespace picker
         Info info();
         size_t formatInfo(char* _buffer, size_t _size);
         void sendStatusEvent();
+        bool silenceExpired();
+        void disarmSilence();
     }
 }

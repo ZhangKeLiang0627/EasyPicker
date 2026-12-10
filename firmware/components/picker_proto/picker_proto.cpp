@@ -273,6 +273,18 @@ namespace picker
                     handleGetPos();
                     return;
                 }
+                if (strcmp(_keyword, "FORCE") == 0)
+                {
+                    float values[1] = {};
+                    const int count = readFloats(_args, values, 1);
+                    const float ampere = (count > 0) ? values[0] : gripper::config().defaultForceA;
+                    char line[kReplyMax];
+                    snprintf(line, sizeof(line), "ok cur=%.3f force=%.3f",
+                             static_cast<double>(ampere),
+                             static_cast<double>(gripper::forceNewton(ampere)));
+                    respond(line);
+                    return;
+                }
                 if (strcmp(_keyword, "CONFIG") == 0)
                 {
                     handleConfig();

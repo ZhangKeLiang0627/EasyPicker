@@ -39,10 +39,18 @@ namespace picker
             constexpr uint8_t kCmdStatus = 0x33;
 
             constexpr uint32_t kReplyTimeoutMs = 20;
+            constexpr uint32_t kSilenceTimeoutMs = 1000;
 
             bool running = false;
             bool busOff = false;
+            bool armed = false;
+            uint32_t lastRxMs = 0;
             uint8_t nodeId = 7;
+
+            uint32_t nowMs()
+            {
+                return static_cast<uint32_t>(esp_timer_get_time() / 1000);
+            }
             uint32_t rxCount = 0;
             uint32_t txCount = 0;
             uint32_t errorCount = 0;
@@ -85,6 +93,10 @@ namespace picker
 
             bool transmit(uint8_t _cmd, uint8_t* _data, uint8_t _length)
             {
+                if (!running)
+                {
+                    return false;
+                }
                 twai_message_t message = {};
                 message.identifier = (static_cast<uint32_t>(nodeId) << 7) | _cmd;
                 message.extd = 0;
@@ -167,7 +179,6 @@ namespace picker
                         {
                             setNodeId(static_cast<uint8_t>(requested));
                             picker::gripper::config().nodeId = static_cast<uint8_t>(requested);
-                            picker::gripper::saveConfig();
                         }
                         break;
                     }
@@ -265,6 +276,7 @@ namespace picker
 
             running = true;
             busOff = false;
+            armed = false;
             ESP_LOGI(kTag, "twai started: tx=%d rx=%d bitrate=%u node=%u",
                      _txGpio, _rxGpio, static_cast<unsigned>(_bitrate), static_cast<unsigned>(nodeId));
             return true;
@@ -290,6 +302,7 @@ namespace picker
             twai_driver_uninstall();
             running = false;
             busOff = false;
+            armed = false;
         }
 
         bool isRunning()
@@ -324,6 +337,8 @@ namespace picker
                 const uint8_t command = static_cast<uint8_t>(message.identifier & 0x7F);
                 uint8_t data[8] = {};
                 memcpy(data, message.data, sizeof(data));
+                armed = true;
+                lastRxMs = nowMs();
                 dispatch(command, data, message.data_length_code);
             }
 
@@ -341,6 +356,20 @@ namespace picker
                     busOff = (live.state != TWAI_STATE_RUNNING);
                 }
             }
+        }
+
+        bool silenceExpired()
+        {
+            if (!running || !armed)
+            {
+                return false;
+            }
+            return nowMs() - lastRxMs >= kSilenceTimeoutMs;
+        }
+
+        void disarmSilence()
+        {
+            armed = false;
         }
 
         void sendStatusEvent()

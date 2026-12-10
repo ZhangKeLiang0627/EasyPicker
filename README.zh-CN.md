@@ -154,17 +154,20 @@ A、B 两相相差 12 µs。那个阻塞等待买到的是正确性，不只是�
 | `#HOME` | 双向顶限位标定，结果写 NVS | `ok homing` → `Homed ok <span> <open> <closed>` |
 | `#STATUS` | 状态 / 抓取状态 / 开口 / iq / 温度 / 故障 | `ok <state> <obj> <open> <iq> <t> <fault>` |
 | `#GETPOS` | 开口与当前角度 | `ok <open> <deg>` |
+| `#FORCE [A]` | 电流换成夹持力（N），缺省取 `force` | `ok cur=<A> force=<N>` |
 | `#CONFIG` `#PARAM` | 参数全表 | `ok cal=.. open=.. closed=.. …` |
 | `#PARAM <k> <v>` | 改单个参数，不落盘 | `ok <k>=<v>` |
 | `#SAVE` `#RESET` | 写 NVS / 恢复出厂 | `Saved ok` `Reset ok` |
 | `#NODE` | 读拨码决定的节点号 | `ok node=N` |
-| `#CAN [id]` | 查状态 / 运行时切节点并重启 TWAI | `ok can run=.. busoff=.. node=.. rx=.. tx=.. err=..` |
+| `#CAN [id]` | 查状态 / 运行时切节点并重启 TWAI（**临时**，重启后回拨码值） | `ok can run=.. busoff=.. node=.. rx=.. tx=.. err=..` |
 | `#LED r,g,b` / `#LED 0` | 手动锁色 / 交还状态机 | `ok led manual` `ok led auto` |
 | `#IMU` `#IMUREG` `#TAP` | 姿态 / 原始寄存器 / 敲击 | `ok imu=…` `ok tap` `ok still` |
 
 `#STATUS` 字段取值：state `0 禁用 1 空闲 2 闭合 3 接触 4 保持 5 张开 6 故障`；obj `0 运动
 1 张开接触 2 闭合接触 3 到位`；fault `0x00 无 0x08 过温 0x09 指令超时 0x0A 欠压 0x0C 内部
-0x0D 编码器 0x0E 过流`。`#PARAM` 键：`force maxcur speed hold polar backlash kt radius node led`。
+0x0D 编码器 0x0E 过流`。`#PARAM` 键：`force maxcur stallcur speed hold polar backlash kt radius node led`。
+`#CONFIG` 里的 `stall` 是力度下限：比它更小的力度会被抬到它，避免齿条在低速粘滑区被
+误判成"卡住"。
 
 `>` 的第三个字段是**剩余角度**（带符号），比 `ok pos` / `ok contact` 更有信息量：小行程下
 位置环在死点有静差，"到位"与"被挡住"只能靠位移停滞区分，调用方据剩余误差自行判据更稳。
@@ -184,7 +187,14 @@ A、B 两相相差 12 µs。那个阻塞等待买到的是正确性，不只是�
 | `0x12` | 设电流上限 | `0x30` | 夹持 |
 | `0x7E` `0x7F` | 恢复默认 / 重启 | `0x31` `0x32` `0x33` | 张开 / 标定 / 状态事件 |
 
-串口与 CAN 两个入口不做互斥仲裁，谁到就执行谁；上位机只有一路在动时无需关心。
+`0x33` 不是纯查询：状态、抓取状态或故障码一变，固件就主动推一帧 8 字节
+`state obj cal fault open current(mA, int16) temp`。
+
+CAN 静默超时只在**运动中断联**时触发故障（`0x09`）：运动中 1 s 没有收到本节点帧就断使能
+并置故障。静止与保持期间不检查 —— 不然夹住东西后主机一停发帧，爪子就自己松了。
+
+串口与 CAN 两个入口不做互斥仲裁，谁到就执行谁；上位机只有一路在动时无需关心。节点号以
+拨码为准，`#CAN <id>` 与 CAN `0x11` 都只是临时覆盖，重启回到拨码值。
 
 ### 坐标系与标定
 
@@ -198,6 +208,9 @@ A、B 两相相差 12 µs。那个阻塞等待买到的是正确性，不只是�
 完全覆盖 210.7° 的行程，所以物理位置到行程坐标是一一映射，与多圈计数无关。下发时再反解回
 原始帧（`raw + (目标 - 当前)`，按增量算，不能取最近 360° 等价角 —— 行程超过 180° 时"最近"
 会把电机往反方向带一整圈，撞死在另一端）。
+
+夹持力换算由 `kt`（N·m/A）与 `radius`（mm）参与，`#FORCE` 直接给出牛顿值；默认
+`kt=0.050 / radius=4.0` 时 0.30 A 约合 3.75 N，按实际齿条节圆直径改 `radius` 即可。
 
 实测行程 **210.7°**（`open=0.0 / closed=-210.7`，开在角度大的一侧）。齿条中段有卡点，0.10 A
 以下会停在中途；远距离段自动提到 0.60 A（受 `maxcur` 钳位），最后 12% 行程回落到指令力度，避免夹持瞬间过冲。

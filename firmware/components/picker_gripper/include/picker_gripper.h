@@ -97,6 +97,7 @@ namespace picker
         void update();
         void start();
         void stop();
+        void reportFault(FaultCode _code);
 
         bool isCalibrated();
         bool isBusy();
@@ -109,6 +110,7 @@ namespace picker
         bool saveConfig();
         void resetConfig();
         bool setParameter(const char* _key, float _value);
+        float forceNewton(float _ampere);
 
         float openingPercent();
         float motorAngleDeg();
