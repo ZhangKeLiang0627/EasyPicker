@@ -24,6 +24,7 @@
 #include "picker_led.h"
 #include "picker_imu.h"
 #include "picker_can.h"
+#include "picker_power.h"
 
 namespace
 {
@@ -52,6 +53,7 @@ namespace
     constexpr gpio_num_t kPinDip4 = GPIO_NUM_42;
     constexpr gpio_num_t kPinCanTx = GPIO_NUM_6;
     constexpr gpio_num_t kPinCanRx = GPIO_NUM_7;
+    constexpr int kPinNtcAdc = 10;
 
     constexpr int kPolePairs = 7;
     constexpr float kSupplyVoltage = 12.0f;
@@ -1105,7 +1107,7 @@ namespace
 
     float pickerBoardTemperatureC()
     {
-        return NAN;
+        return picker::power::temperatureC();
     }
 
     void pickerTask(void*)
@@ -1119,6 +1121,7 @@ namespace
         {
             picker::gripper::update();
             picker::imu::poll();
+            picker::power::poll();
             picker::can::poll();
 
             if (picker::can::silenceExpired())
@@ -1398,6 +1401,10 @@ extern "C" void app_main(void)
     if (!picker::imu::begin(kPinI2cSda, kPinI2cScl))
     {
         ESP_LOGW(kTag, "imu unavailable");
+    }
+    if (!picker::power::begin(kPinNtcAdc))
+    {
+        ESP_LOGW(kTag, "ntc pin unusable");
     }
 
     if (picker::can::begin(kPinCanTx, kPinCanRx, 1000000, nodeId) && nodeId <= 6)

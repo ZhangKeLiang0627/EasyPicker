@@ -2,6 +2,7 @@
 
 #include "picker_gripper.h"
 #include "picker_can.h"
+#include "picker_power.h"
 #include "picker_imu.h"
 #include "picker_led.h"
 
@@ -236,6 +237,16 @@ namespace picker
                 {
                     char payload[kPayloadMax];
                     imu::formatRegisters(payload, sizeof(payload));
+
+                    char line[kReplyMax];
+                    snprintf(line, sizeof(line), "ok %s", payload);
+                    respond(line);
+                    return;
+                }
+                if (strcmp(_keyword, "TEMP") == 0)
+                {
+                    char payload[kPayloadMax];
+                    power::formatInfo(payload, sizeof(payload));
 
                     char line[kReplyMax];
                     snprintf(line, sizeof(line), "ok %s", payload);

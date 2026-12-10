@@ -17,7 +17,8 @@ namespace picker
             constexpr const char* kTag = "picker";
             constexpr const char* kNamespace = "picker";
             constexpr const char* kBlobKey = "config";
-            constexpr uint32_t kBlobMagic = 0x5049434B;
+            constexpr uint32_t kBlobMagic = 0x5049434C;
+            constexpr uint32_t kBlobMagicLegacy = 0x5049434B;
 
             constexpr float kRadToDeg = 57.2957795131f;
             constexpr float kDegToRad = 0.01745329252f;
@@ -40,9 +41,19 @@ namespace picker
             constexpr float kEndSnapPercent = 8.0f;
 
             constexpr float kHoldSpeedRatio = 0.35f;
-            constexpr float kSlipDeg = 0.8f;
-            constexpr float kSlipRatio = 0.05f;
-            constexpr uint32_t kSlipHoldMs = 250;
+            constexpr float kSlipDeg = 1.2f;
+            constexpr float kSlipRatio = 0.012f;
+            constexpr uint32_t kSlipHoldMs = 200;
+            constexpr uint8_t kMaxRegrips = 3;
+            constexpr uint32_t kRegripResetMs = 4000;
+
+            constexpr float kIdleHoldCurrentA = 0.15f;
+            constexpr float kIdleHoldVelocityRadS = 1.5f;
+
+            constexpr float kDerateStartC = 55.0f;
+            constexpr float kDerateFullC = 80.0f;
+            constexpr float kDerateFloorRatio = 0.35f;
+            constexpr float kOvertemperatureC = 85.0f;
 
             constexpr float kMaxTravelVelocityRadS = 9.0f;
             constexpr uint32_t kMoveTimeoutMarginMs = 1500;
@@ -121,7 +132,9 @@ namespace picker
             bool holding = false;
             float holdAngleDeg = 0.0f;
             float holdCurrentA = 0.0f;
+            float holdForceA = 0.0f;
             uint32_t holdDriftSinceMs = 0;
+            uint32_t regripStableSinceMs = 0;
             uint8_t regripCount = 0;
 
             uint32_t nowMs()
@@ -195,6 +208,27 @@ namespace picker
                 return hookValue(board.motorCurrentA, 0.0f);
             }
 
+            float boardTemperatureC()
+            {
+                return hookValue(board.boardTemperatureC, NAN);
+            }
+
+            float thermalScale()
+            {
+                const float celsius = boardTemperatureC();
+                if (!std::isfinite(celsius) || celsius <= kDerateStartC)
+                {
+                    return 1.0f;
+                }
+                if (celsius >= kDerateFullC)
+                {
+                    return kDerateFloorRatio;
+                }
+                const float span = kDerateFullC - kDerateStartC;
+                const float ratio = (celsius - kDerateStartC) / span;
+                return 1.0f - ratio * (1.0f - kDerateFloorRatio);
+            }
+
             float clampf(float _value, float _low, float _high)
             {
                 if (_value < _low)
@@ -257,7 +291,7 @@ namespace picker
                 cfg.referenceDeg = NAN;
                 cfg.stallCurrentA = 0.12f;
                 cfg.maxCurrentA = 0.60f;
-                cfg.holdRatio = 0.60f;
+                cfg.holdRatio = 1.00f;
                 cfg.defaultForceA = 0.30f;
                 cfg.travelSpeedPercent = 50.0f;
                 cfg.backlashDeg = 0.0f;
@@ -298,14 +332,29 @@ namespace picker
                 }
             }
 
+            void applyIdleHold()
+            {
+                if (board.applyLimits != nullptr)
+                {
+                    board.applyLimits(kIdleHoldCurrentA, kIdleHoldVelocityRadS);
+                }
+                const float rawNow = rawMotorDeg();
+                if (board.moveToAngleRad != nullptr && std::isfinite(rawNow))
+                {
+                    board.moveToAngleRad(rawNow * kDegToRad);
+                }
+            }
+
             void beginMove(float _targetDeg,
                            float _forceA,
                            float _speedPercent,
                            Job _job,
                            bool _increasingOpening)
             {
-                const float minForce = fminf(cfg.stallCurrentA, cfg.maxCurrentA);
-                const float force = clampf(_forceA, minForce, cfg.maxCurrentA);
+                const float scale = thermalScale();
+                const float ceiling = fmaxf(cfg.stallCurrentA, cfg.maxCurrentA * scale);
+                const float minForce = fminf(cfg.stallCurrentA, ceiling);
+                const float force = clampf(_forceA * scale, minForce, ceiling);
                 const float speed = clampf(_speedPercent, 5.0f, 100.0f);
                 const float velocityRadS = kMaxTravelVelocityRadS * speed / 100.0f;
 
@@ -352,10 +401,13 @@ namespace picker
 
             void startHolding(float _contactAngleDeg, float _gripForceA)
             {
+                const float floorForce = fminf(cfg.stallCurrentA, cfg.maxCurrentA);
                 holding = true;
                 holdAngleDeg = _contactAngleDeg;
-                holdCurrentA = clampf(_gripForceA * cfg.holdRatio, 0.05f, cfg.maxCurrentA);
+                holdForceA = clampf(_gripForceA, floorForce, cfg.maxCurrentA);
+                holdCurrentA = clampf(holdForceA * cfg.holdRatio, floorForce, cfg.maxCurrentA);
                 holdDriftSinceMs = 0;
+                regripStableSinceMs = 0;
 
                 if (board.applyLimits != nullptr)
                 {
@@ -396,12 +448,13 @@ namespace picker
                 {
                     object = ObjectStatus::atTarget;
                     state = State::idle;
+                    applyIdleHold();
                 }
                 else
                 {
                     object = ObjectStatus::atTarget;
                     state = State::idle;
-                    holdCurrentAngle();
+                    applyIdleHold();
                 }
 
                 if (finished == Job::grip || finished == Job::move || finished == Job::release)
@@ -596,20 +649,22 @@ namespace picker
 
                 if (driftTowardOpen > slipDeg)
                 {
+                    regripStableSinceMs = 0;
                     if (holdDriftSinceMs == 0)
                     {
                         holdDriftSinceMs = _nowMs;
                     }
                     if ((_nowMs - holdDriftSinceMs) >= kSlipHoldMs)
                     {
-                        if (regripCount == 0 && state != State::fault)
+                        if (regripCount < kMaxRegrips && state != State::fault)
                         {
-                            regripCount = 1;
+                            regripCount++;
                             holding = false;
                             holdDriftSinceMs = 0;
-                            respond("ok slipped regrip");
-                            const float gripForce = clampf(holdCurrentA / cfg.holdRatio, 0.05f, cfg.maxCurrentA);
-                            beginMove(cfg.closedAngleDeg, gripForce, cfg.travelSpeedPercent, Job::grip, false);
+                            char line[48];
+                            snprintf(line, sizeof(line), "ok slipped regrip %u", static_cast<unsigned>(regripCount));
+                            respond(line);
+                            beginMove(cfg.closedAngleDeg, holdForceA, cfg.travelSpeedPercent, Job::grip, false);
                             return;
                         }
 
@@ -625,6 +680,18 @@ namespace picker
                 else
                 {
                     holdDriftSinceMs = 0;
+                    if (regripCount > 0)
+                    {
+                        if (regripStableSinceMs == 0)
+                        {
+                            regripStableSinceMs = _nowMs;
+                        }
+                        else if ((_nowMs - regripStableSinceMs) >= kRegripResetMs)
+                        {
+                            regripCount = 0;
+                            regripStableSinceMs = 0;
+                        }
+                    }
                 }
             }
         }
@@ -663,6 +730,12 @@ namespace picker
                 fault = FaultCode::overcurrent;
                 state = State::fault;
                 object = ObjectStatus::atTarget;
+                return;
+            }
+            if (state != State::fault && boardTemperatureC() >= kOvertemperatureC)
+            {
+                reportFault(FaultCode::overtemperature);
+                respond("error overtemperature");
                 return;
             }
             if (!std::isfinite(motorDeg()))
@@ -713,11 +786,11 @@ namespace picker
             object = ObjectStatus::atTarget;
             stopJob();
             clearHolding();
-            holdCurrentAngle();
             if (board.enableMotor != nullptr)
             {
                 board.enableMotor();
             }
+            applyIdleHold();
             state = State::idle;
         }
 
@@ -843,10 +916,22 @@ namespace picker
             const esp_err_t err = nvs_get_blob(handle, kBlobKey, &blob, &length);
             nvs_close(handle);
 
-            if (err != ESP_OK || length != sizeof(blob) || blob.magic != kBlobMagic)
+            if (err != ESP_OK || length != sizeof(blob) ||
+                (blob.magic != kBlobMagic && blob.magic != kBlobMagicLegacy))
             {
                 refreshCalibrated();
                 return false;
+            }
+
+            if (blob.magic == kBlobMagicLegacy)
+            {
+                cfg.openAngleDeg = blob.config.openAngleDeg;
+                cfg.closedAngleDeg = blob.config.closedAngleDeg;
+                cfg.referenceDeg = blob.config.referenceDeg;
+                cfg.openPolarity = blob.config.openPolarity;
+                cfg.nodeId = blob.config.nodeId;
+                refreshCalibrated();
+                return true;
             }
 
             cfg = blob.config;

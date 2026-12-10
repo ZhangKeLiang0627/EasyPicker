@@ -170,6 +170,7 @@ still takes the tuning path above.
 | `#CAN [id]` | status / switch node and restart TWAI at runtime (**volatile**, reverts to the DIP value on boot) | `ok can run=.. busoff=.. node=.. rx=.. tx=.. err=..` |
 | `#LED r,g,b` / `#LED 0` | lock a colour manually / hand back to the state machine | `ok led manual` `ok led auto` |
 | `#IMU` `#IMUREG` `#TAP` | attitude / raw registers / tap | `ok imu=…` `ok tap` `ok still` |
+| `#TEMP` | NTC temperature / divider millivolts / resistance | `ok temp=<C> mv=<mV> ohm=<Ω>` |
 
 `#STATUS` values: state `0 disabled 1 idle 2 closing 3 contact 4 holding 5 opening 6 fault`;
 obj `0 moving 1 contact-open 2 contact-close 3 atTarget`; fault `0x00 none 0x08
@@ -177,6 +178,15 @@ overtemperature 0x09 command timeout 0x0A undervoltage 0x0C internal 0x0D encode
 overcurrent`. `#PARAM` keys: `force maxcur stallcur speed hold polar backlash kt radius node led`.
 `stall` in `#CONFIG` is the force floor: anything smaller is raised to it, so the rack is not
 mistaken for "blocked" in its low-speed stick-slip region.
+
+`hold` is the holding force as a fraction of the commanded force, **default 1.00** (hold pushes as
+hard as the closing move). The rack does not self-lock, so the holding torque has to carry the
+object's reaction force; dropping it to 0.6 lets the jaws back off under load until lifting the
+gripper makes the object slide out.
+
+Thermal guard: derating starts at 55 °C, reaches 35 % at 80 °C, and at 85 °C the firmware latches
+`0x08`, stops the job and disables the driver. The NTC sits on `GPIO10` (ADC1_CH9) with a 3.3 kΩ
+pull-up, 10 kΩ at 25 °C, Beta 3380.
 
 The third field of a `>` reply is the **remaining angle** (signed). Over a short travel the
 position loop has steady-state error near the dead point, so "arrived" and "blocked" can only be
