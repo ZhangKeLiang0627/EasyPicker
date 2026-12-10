@@ -13,6 +13,8 @@ namespace
     constexpr uint16_t kNoMagnetBit = 0x0002;
     constexpr uint16_t kCpr = 16384;
     constexpr float kTwoPi = 6.28318530718f;
+    constexpr int32_t kMaxJumpLsb = 256;
+    constexpr uint8_t kMaxJumpStreak = 4;
 }
 
 MT6816Sensor::MT6816Sensor(gpio_num_t sckPin, gpio_num_t misoPin, gpio_num_t mosiPin, gpio_num_t csPin)
@@ -73,7 +75,7 @@ esp_err_t MT6816Sensor::begin()
     return ESP_OK;
 }
 
-uint16_t MT6816Sensor::transfer16(uint16_t outData)
+bool MT6816Sensor::transfer16(uint16_t outData, uint16_t& result)
 {
     // The SPI driver sends tx_buffer byte by byte, so the words are split
     // explicitly to keep the MT6816's MSB-first frame order.
@@ -85,11 +87,13 @@ uint16_t MT6816Sensor::transfer16(uint16_t outData)
     transaction.tx_buffer = txBytes;
     transaction.rx_buffer = rxBytes;
 
+    result = 0;
     if (spi_device_polling_transmit(device, &transaction) != ESP_OK)
     {
-        return 0;
+        return false;
     }
-    return static_cast<uint16_t>((static_cast<uint16_t>(rxBytes[0]) << 8) | rxBytes[1]);
+    result = static_cast<uint16_t>((static_cast<uint16_t>(rxBytes[0]) << 8) | rxBytes[1]);
+    return true;
 }
 
 bool MT6816Sensor::parityOk(uint16_t data)
@@ -103,8 +107,13 @@ bool MT6816Sensor::parityOk(uint16_t data)
 
 void MT6816Sensor::readWords(uint16_t& high, uint16_t& low)
 {
-    high = transfer16(kReadReg03);
-    low = transfer16(kReadReg04);
+    const bool highOk = transfer16(kReadReg03, high);
+    const bool lowOk = transfer16(kReadReg04, low);
+    if (!highOk || !lowOk)
+    {
+        high = 0;
+        low = 0;
+    }
     last_word_high = high;
     last_word_low = low;
 }
@@ -121,13 +130,45 @@ float MT6816Sensor::getSensorAngle()
 
     last_raw = static_cast<uint16_t>(angleData >> 2);
 
-    if (!parityOk(angleData))
+    if (!parityOk(angleData) || last_raw == 0 || last_raw == (kCpr - 1))
     {
         parity_errors++;
+        rejected_frames++;
         return getAngle();
     }
 
+    if (has_valid_raw)
+    {
+        int32_t delta = static_cast<int32_t>(last_raw) - static_cast<int32_t>(last_valid_raw);
+        if (delta > static_cast<int32_t>(kCpr / 2))
+        {
+            delta -= kCpr;
+        }
+        else if (delta < -static_cast<int32_t>(kCpr / 2))
+        {
+            delta += kCpr;
+        }
+
+        if (delta > kMaxJumpLsb || delta < -kMaxJumpLsb)
+        {
+            jump_streak = static_cast<uint8_t>(jump_streak + 1);
+            if (jump_streak < kMaxJumpStreak)
+            {
+                jump_rejects++;
+                rejected_frames++;
+                return getAngle();
+            }
+        }
+        else
+        {
+            jump_streak = 0;
+        }
+    }
+
+    jump_streak = 0;
+    last_valid_raw = last_raw;
+    has_valid_raw = true;
     read_calls++;
-    const uint16_t raw = static_cast<uint16_t>(angleData >> 2);
-    return static_cast<float>(raw) / static_cast<float>(kCpr) * kTwoPi;
+
+    return static_cast<float>(last_raw) / static_cast<float>(kCpr) * kTwoPi;
 }

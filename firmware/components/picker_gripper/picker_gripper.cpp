@@ -47,7 +47,7 @@ namespace picker
             constexpr uint8_t kMaxRegrips = 3;
             constexpr uint32_t kRegripResetMs = 4000;
 
-            constexpr float kIdleHoldCurrentA = 0.15f;
+            constexpr float kIdleHoldCurrentA = 0.08f;
             constexpr float kIdleHoldVelocityRadS = 1.5f;
             constexpr float kIdleBreakfreeCurrentA = 0.60f;
             constexpr float kIdleRecoverVelocityRadS = 3.0f;
@@ -55,6 +55,12 @@ namespace picker
             constexpr float kIdleSettleDeg = 0.8f;
             constexpr uint32_t kIdleSampleMs = 200;
             constexpr uint32_t kIdleRetryIntervalMs = 5000;
+            constexpr uint8_t kIdleMaxFails = 2;
+            constexpr uint32_t kIdleParkDelayMs = 400;
+            constexpr float kIdleWakeErrorDeg = 2.0f;
+            constexpr uint32_t kIdleWakeMs = 150;
+            constexpr float kIdleEndSlackDeg = 1.0f;
+            constexpr float kIdleEndSlackRatio = 0.05f;
             constexpr float kIdleMotionDeg = 0.3f;
             constexpr uint8_t kIdleStallWindows = 3;
 
@@ -158,6 +164,12 @@ namespace picker
             uint32_t idleSampleMs = 0;
             float idleSampleDeg = 0.0f;
             uint8_t idleStallWindows = 0;
+            uint8_t idleFailCount = 0;
+            bool idleParked = false;
+            bool idleParkPending = false;
+            bool idleParkBlocked = false;
+            uint32_t idleParkSinceMs = 0;
+            uint32_t idleWakeSinceMs = 0;
 
             uint32_t nowMs()
             {
@@ -371,6 +383,57 @@ namespace picker
                 const float angle = motorDeg();
                 idleTargetDeg = std::isfinite(angle) ? angle : NAN;
                 idleGuard = IdleGuard::quiet;
+                idleStallWindows = 0;
+                idleFailCount = 0;
+            }
+
+            bool targetAtTravelEnd()
+            {
+                if (!std::isfinite(idleTargetDeg))
+                {
+                    return false;
+                }
+                const float span = fabsf(cfg.closedAngleDeg - cfg.openAngleDeg);
+                const float slack = fmaxf(kIdleEndSlackDeg, span * kIdleEndSlackRatio);
+                return fabsf(idleTargetDeg - cfg.openAngleDeg) <= slack ||
+                       fabsf(idleTargetDeg - cfg.closedAngleDeg) <= slack;
+            }
+
+            void parkIdle(uint32_t _nowMs)
+            {
+                idleParkPending = false;
+                idleParked = true;
+                idleWakeSinceMs = 0;
+                idleGuard = IdleGuard::quiet;
+                idleStallWindows = 0;
+                if (board.disableMotor != nullptr)
+                {
+                    board.disableMotor();
+                }
+            }
+
+            void wakeIdle(uint32_t _nowMs)
+            {
+                if (!idleParked && !idleParkPending)
+                {
+                    return;
+                }
+                idleParked = false;
+                idleParkPending = false;
+                idleParkBlocked = true;
+                idleWakeSinceMs = 0;
+                if (board.enableMotor != nullptr)
+                {
+                    board.enableMotor();
+                }
+                const float angle = motorDeg();
+                idleGuard = IdleGuard::pulling;
+                idleStallWindows = 0;
+                idleFailCount = 0;
+                idleSampleMs = _nowMs;
+                idleSampleDeg = angle;
+                applyIdleLimits(fminf(kIdleBreakfreeCurrentA, cfg.maxCurrentA), kIdleRecoverVelocityRadS);
+                retargetIdle();
             }
 
             void applyIdleHold()
@@ -383,6 +446,12 @@ namespace picker
                 idleGuardMs = 0;
                 idleSampleMs = 0;
                 idleSampleDeg = angle;
+                idleStallWindows = 0;
+                idleFailCount = 0;
+                idleParked = false;
+                idleWakeSinceMs = 0;
+                idleParkPending = !idleParkBlocked && targetAtTravelEnd();
+                idleParkSinceMs = nowMs() + kIdleParkDelayMs;
             }
 
             void beginMove(float _targetDeg,
@@ -397,6 +466,8 @@ namespace picker
                 const float force = clampf(_forceA * scale, minForce, ceiling);
                 const float speed = clampf(_speedPercent, 5.0f, 100.0f);
                 const float velocityRadS = kMaxTravelVelocityRadS * speed / 100.0f;
+
+                idleParkBlocked = false;
 
                 if (board.applyLimits != nullptr)
                 {
@@ -738,6 +809,18 @@ namespace picker
 
             void enterIdlePull(uint32_t _nowMs, float _angle)
             {
+                if (idleFailCount >= kIdleMaxFails)
+                {
+                    idleFailCount = 0;
+                    idleTargetDeg = _angle;
+                    idleGuard = IdleGuard::quiet;
+                    idleStallWindows = 0;
+                    applyIdleLimits(kIdleHoldCurrentA, kIdleHoldVelocityRadS);
+                    retargetIdle();
+                    return;
+                }
+
+                idleFailCount = static_cast<uint8_t>(idleFailCount + 1);
                 idleGuard = IdleGuard::pulling;
                 idleStallWindows = 0;
                 idleSampleMs = _nowMs;
@@ -764,6 +847,36 @@ namespace picker
                 {
                     return;
                 }
+
+                if (idleParked)
+                {
+                    if (fabsf(angle - idleTargetDeg) > kIdleWakeErrorDeg)
+                    {
+                        if (idleWakeSinceMs == 0)
+                        {
+                            idleWakeSinceMs = _nowMs;
+                        }
+                        else if ((_nowMs - idleWakeSinceMs) >= kIdleWakeMs)
+                        {
+                            wakeIdle(_nowMs);
+                        }
+                    }
+                    else
+                    {
+                        idleWakeSinceMs = 0;
+                    }
+                    return;
+                }
+
+                if (idleParkPending)
+                {
+                    if (static_cast<int32_t>(_nowMs - idleParkSinceMs) >= 0)
+                    {
+                        parkIdle(_nowMs);
+                    }
+                    return;
+                }
+
                 const float error = fabsf(angle - idleTargetDeg);
 
                 if (error <= kIdleSettleDeg)
@@ -772,6 +885,7 @@ namespace picker
                     {
                         idleGuard = IdleGuard::quiet;
                         idleStallWindows = 0;
+                        idleFailCount = 0;
                         applyIdleLimits(kIdleHoldCurrentA, kIdleHoldVelocityRadS);
                     }
                     return;
@@ -807,6 +921,7 @@ namespace picker
 
                 if (idleStallWindows >= kIdleStallWindows)
                 {
+                    idleStallWindows = 0;
                     enterIdleRest(_nowMs);
                 }
             }
@@ -822,6 +937,10 @@ namespace picker
             fault = FaultCode::none;
             idleTargetDeg = NAN;
             idleGuard = IdleGuard::quiet;
+            idleParked = false;
+            idleParkPending = false;
+            idleParkBlocked = false;
+            idleWakeSinceMs = 0;
             stopJob();
         }
 
@@ -921,6 +1040,10 @@ namespace picker
             stopJob();
             clearHolding();
             holdCurrentAngle();
+            idleParked = false;
+            idleParkPending = false;
+            idleParkBlocked = false;
+            idleWakeSinceMs = 0;
             if (board.disableMotor != nullptr)
             {
                 board.disableMotor();
@@ -1187,6 +1310,7 @@ namespace picker
             {
                 start();
             }
+            wakeIdle(nowMs());
             return true;
         }
 

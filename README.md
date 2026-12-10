@@ -184,14 +184,26 @@ hard as the closing move). The rack does not self-lock, so the holding torque ha
 object's reaction force; dropping it to 0.6 lets the jaws back off under load until lifting the
 gripper makes the object slide out.
 
-Idle (`state=1`) is not a power-off detent: the current limit is pinned at `0.15 A` with the target
-frozen at the stopping angle. Static friction in the rack is much larger than sliding friction, so
-after the jaws are pushed off that angle by hand, `0.15 A` often cannot break away again and the
-jaws sit halfway — which reads as "it only springs back if I crack it open a little first". The idle
-guard therefore raises the limit to `0.60 A` as soon as the deviation exceeds `1.5°`, pulls back to
-within `0.8°`, then drops to `0.15 A`; if `0.60 A` moves nothing for 600 ms (held by a hand or
-jammed against a workpiece) it rests at the low current for 5 s before retrying, so a stuck jaw does
-not bake the motor.
+Idle (`state=1`) has two flavours: **at a travel endstop the driver is switched off**, in mid-travel
+it holds with a low current.
+
+An endstop is a mechanical stop, the mechanism is already blocked and needs no torque. 400 ms after
+arriving the driver is disabled; the encoder keeps being read (cutting the bridge does not stop the
+sensor), so a deviation of more than `2°` lasting 150 ms powers the bridge back up and pulls the jaws
+home. Measured, the raw encoder count does not move by a single LSB once parked, whereas holding with
+the loop closed lets the rack creep back and forth by `0.3–1.2°` on the static-friction boundary —
+that creep is the granular judder you can feel at rest. If the rack springs back and wakes the motor
+right away (common at the closed end), this idle period gives up on parking and stays energised
+instead of switching on and off in a loop.
+
+Mid-travel cannot be parked (the rack would back off about 8 % of travel), so the guard runs there:
+current limit `0.08 A` with the target frozen at the stopping angle. Static friction is much larger
+than sliding friction, so after the jaws are pushed off that angle by hand the small current often
+cannot break away and the jaws sit halfway — "it only springs back if I crack it open a little
+first". The guard raises the limit to `0.30 A` (clamped by `maxcur`) as soon as the deviation exceeds
+`1.5°`, pulls back to within `0.8°`, then drops again; if it moves nothing for 600 ms (held by a hand
+or jammed against a workpiece) it rests for 5 s before retrying, and after 3 failed pulls it accepts
+the position as the new reference instead of kicking forever.
 
 Thermal guard: derating starts at 55 °C, reaches 35 % at 80 °C, and at 85 °C the firmware latches
 `0x08`, stops the job and disables the driver. The NTC sits on `GPIO10` (ADC1_CH9) with a 3.3 kΩ

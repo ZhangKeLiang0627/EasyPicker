@@ -672,6 +672,15 @@ namespace
                 }
                 break;
             }
+            case 'E':
+                printf("enc: reads=%lu rejected=%lu jump=%lu parity=%lu raw=%u magnet=%d\n",
+                       static_cast<unsigned long>(encoder.readCalls()),
+                       static_cast<unsigned long>(encoder.rejectedFrames()),
+                       static_cast<unsigned long>(encoder.jumpRejects()),
+                       static_cast<unsigned long>(encoder.parityErrors()),
+                       static_cast<unsigned>(encoder.lastRaw()),
+                       encoder.magnetMissing() ? 1 : 0);
+                break;
             case 'O':
             {
                 // Calibration state. A wrong offset shows up as a standing current at
@@ -1070,6 +1079,8 @@ namespace
     {
         motorEnabled = false;
         motor.disable();
+        motor.current.q = 0.0f;
+        motor.current.d = 0.0f;
     }
 
     void pickerHoldPosition()
@@ -1102,7 +1113,7 @@ namespace
 
     float pickerMotorCurrentA()
     {
-        return motor.current.q;
+        return motorEnabled ? motor.current.q : 0.0f;
     }
 
     float pickerBoardTemperatureC()
