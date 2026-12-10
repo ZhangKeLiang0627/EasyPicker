@@ -184,6 +184,15 @@ hard as the closing move). The rack does not self-lock, so the holding torque ha
 object's reaction force; dropping it to 0.6 lets the jaws back off under load until lifting the
 gripper makes the object slide out.
 
+Idle (`state=1`) is not a power-off detent: the current limit is pinned at `0.15 A` with the target
+frozen at the stopping angle. Static friction in the rack is much larger than sliding friction, so
+after the jaws are pushed off that angle by hand, `0.15 A` often cannot break away again and the
+jaws sit halfway — which reads as "it only springs back if I crack it open a little first". The idle
+guard therefore raises the limit to `0.60 A` as soon as the deviation exceeds `1.5°`, pulls back to
+within `0.8°`, then drops to `0.15 A`; if `0.60 A` moves nothing for 600 ms (held by a hand or
+jammed against a workpiece) it rests at the low current for 5 s before retrying, so a stuck jaw does
+not bake the motor.
+
 Thermal guard: derating starts at 55 °C, reaches 35 % at 80 °C, and at 85 °C the firmware latches
 `0x08`, stops the job and disables the driver. The NTC sits on `GPIO10` (ADC1_CH9) with a 3.3 kΩ
 pull-up, 10 kΩ at 25 °C, Beta 3380.

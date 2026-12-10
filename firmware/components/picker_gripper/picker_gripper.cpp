@@ -49,6 +49,14 @@ namespace picker
 
             constexpr float kIdleHoldCurrentA = 0.15f;
             constexpr float kIdleHoldVelocityRadS = 1.5f;
+            constexpr float kIdleBreakfreeCurrentA = 0.60f;
+            constexpr float kIdleRecoverVelocityRadS = 3.0f;
+            constexpr float kIdleGuardDeg = 1.5f;
+            constexpr float kIdleSettleDeg = 0.8f;
+            constexpr uint32_t kIdleSampleMs = 200;
+            constexpr uint32_t kIdleRetryIntervalMs = 5000;
+            constexpr float kIdleMotionDeg = 0.3f;
+            constexpr uint8_t kIdleStallWindows = 3;
 
             constexpr float kDerateStartC = 55.0f;
             constexpr float kDerateFullC = 80.0f;
@@ -108,6 +116,13 @@ namespace picker
                 settled,
             };
 
+            enum class IdleGuard : uint8_t
+            {
+                quiet,
+                pulling,
+                waiting,
+            };
+
             Job job = Job::none;
             HomePhase homePhase = HomePhase::idle;
             float jobTargetDeg = 0.0f;
@@ -136,6 +151,13 @@ namespace picker
             uint32_t holdDriftSinceMs = 0;
             uint32_t regripStableSinceMs = 0;
             uint8_t regripCount = 0;
+
+            IdleGuard idleGuard = IdleGuard::quiet;
+            float idleTargetDeg = NAN;
+            uint32_t idleGuardMs = 0;
+            uint32_t idleSampleMs = 0;
+            float idleSampleDeg = 0.0f;
+            uint8_t idleStallWindows = 0;
 
             uint32_t nowMs()
             {
@@ -324,25 +346,43 @@ namespace picker
                 regripCount = 0;
             }
 
+            void applyIdleLimits(float _currentA, float _velocityRadS)
+            {
+                if (board.applyLimits != nullptr)
+                {
+                    board.applyLimits(_currentA, _velocityRadS);
+                }
+            }
+
+            void retargetIdle()
+            {
+                if (board.moveToAngleRad != nullptr && std::isfinite(idleTargetDeg))
+                {
+                    board.moveToAngleRad(toRawDeg(idleTargetDeg) * kDegToRad);
+                }
+            }
+
             void holdCurrentAngle()
             {
                 if (board.holdPosition != nullptr)
                 {
                     board.holdPosition();
                 }
+                const float angle = motorDeg();
+                idleTargetDeg = std::isfinite(angle) ? angle : NAN;
+                idleGuard = IdleGuard::quiet;
             }
 
             void applyIdleHold()
             {
-                if (board.applyLimits != nullptr)
-                {
-                    board.applyLimits(kIdleHoldCurrentA, kIdleHoldVelocityRadS);
-                }
-                const float rawNow = rawMotorDeg();
-                if (board.moveToAngleRad != nullptr && std::isfinite(rawNow))
-                {
-                    board.moveToAngleRad(rawNow * kDegToRad);
-                }
+                applyIdleLimits(kIdleHoldCurrentA, kIdleHoldVelocityRadS);
+                const float angle = motorDeg();
+                idleTargetDeg = std::isfinite(angle) ? angle : NAN;
+                retargetIdle();
+                idleGuard = IdleGuard::quiet;
+                idleGuardMs = 0;
+                idleSampleMs = 0;
+                idleSampleDeg = angle;
             }
 
             void beginMove(float _targetDeg,
@@ -518,7 +558,6 @@ namespace picker
 
                 homeSecondDeg = angle;
                 stopJob();
-                holdCurrentAngle();
 
                 const float first = homeFirstDeg;
                 const float second = homeSecondDeg;
@@ -527,6 +566,7 @@ namespace picker
                 {
                     state = State::idle;
                     object = ObjectStatus::atTarget;
+                    applyIdleHold();
                     char line[80];
                     snprintf(line, sizeof(line), "error home travel %.1f", static_cast<double>(span));
                     respond(line);
@@ -543,6 +583,7 @@ namespace picker
 
                 state = State::idle;
                 object = ObjectStatus::atTarget;
+                applyIdleHold();
 
                 char line[96];
                 snprintf(line, sizeof(line), "Homed ok %.1f %.1f %.1f",
@@ -694,6 +735,81 @@ namespace picker
                     }
                 }
             }
+
+            void enterIdlePull(uint32_t _nowMs, float _angle)
+            {
+                idleGuard = IdleGuard::pulling;
+                idleStallWindows = 0;
+                idleSampleMs = _nowMs;
+                idleSampleDeg = _angle;
+                applyIdleLimits(fminf(kIdleBreakfreeCurrentA, cfg.maxCurrentA), kIdleRecoverVelocityRadS);
+            }
+
+            void enterIdleRest(uint32_t _nowMs)
+            {
+                idleGuard = IdleGuard::waiting;
+                idleGuardMs = _nowMs;
+                idleStallWindows = 0;
+                applyIdleLimits(kIdleHoldCurrentA, kIdleHoldVelocityRadS);
+            }
+
+            void updateIdle(uint32_t _nowMs)
+            {
+                if (!std::isfinite(idleTargetDeg))
+                {
+                    return;
+                }
+                const float angle = motorDeg();
+                if (!std::isfinite(angle))
+                {
+                    return;
+                }
+                const float error = fabsf(angle - idleTargetDeg);
+
+                if (error <= kIdleSettleDeg)
+                {
+                    if (idleGuard != IdleGuard::quiet)
+                    {
+                        idleGuard = IdleGuard::quiet;
+                        idleStallWindows = 0;
+                        applyIdleLimits(kIdleHoldCurrentA, kIdleHoldVelocityRadS);
+                    }
+                    return;
+                }
+
+                if (idleGuard == IdleGuard::quiet)
+                {
+                    if (error > kIdleGuardDeg)
+                    {
+                        enterIdlePull(_nowMs, angle);
+                    }
+                    return;
+                }
+
+                if (idleGuard == IdleGuard::waiting)
+                {
+                    if ((_nowMs - idleGuardMs) >= kIdleRetryIntervalMs)
+                    {
+                        enterIdlePull(_nowMs, angle);
+                    }
+                    return;
+                }
+
+                if ((_nowMs - idleSampleMs) < kIdleSampleMs)
+                {
+                    return;
+                }
+
+                const bool moving = fabsf(angle - idleSampleDeg) > kIdleMotionDeg;
+                idleSampleMs = _nowMs;
+                idleSampleDeg = angle;
+                idleStallWindows = moving ? 0 : static_cast<uint8_t>(idleStallWindows + 1);
+
+                if (idleStallWindows >= kIdleStallWindows)
+                {
+                    enterIdleRest(_nowMs);
+                }
+            }
         }
 
         void begin(const BoardHooks& _hooks)
@@ -704,6 +820,8 @@ namespace picker
             state = State::disabled;
             object = ObjectStatus::atTarget;
             fault = FaultCode::none;
+            idleTargetDeg = NAN;
+            idleGuard = IdleGuard::quiet;
             stopJob();
         }
 
@@ -761,6 +879,10 @@ namespace picker
             }
             if (job == Job::none)
             {
+                if (state == State::idle)
+                {
+                    updateIdle(nowMs());
+                }
                 return;
             }
             updateMove(nowMs());
