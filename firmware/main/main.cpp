@@ -18,6 +18,9 @@
 #include "mt6816_sensor.h"
 #include "current_sense/LowsideCurrentSense.h"
 
+#include "picker_gripper.h"
+#include "picker_proto.h"
+
 namespace
 {
     constexpr const char* kTag = "easypicker";
@@ -1041,6 +1044,44 @@ namespace
         }
     }
 
+    void pickerEnableMotor()
+    {
+        motorEnabled = true;
+        motor.enable();
+    }
+
+    void pickerDisableMotor()
+    {
+        motorEnabled = false;
+        motor.disable();
+    }
+
+    void pickerHoldPosition()
+    {
+        applyMode(MotionControlType::angle);
+        targetValue = motor.shaft_angle;
+    }
+
+    float pickerMotorAngleDeg()
+    {
+        return motor.shaft_angle * 57.2957795f;
+    }
+
+    float pickerMotorCurrentA()
+    {
+        return motor.current.q;
+    }
+
+    float pickerBoardTemperatureC()
+    {
+        return NAN;
+    }
+
+    void pickerReply(const char* _line)
+    {
+        printf("%s\n", _line);
+    }
+
     void consoleTask(void*)
     {
         char line[64];
@@ -1069,7 +1110,10 @@ namespace
                     if (length > 0)
                     {
                         line[length] = '\0';
-                        handleLine(line);
+                        if (!picker::proto::handleLine(line))
+                        {
+                            handleLine(line);
+                        }
                         length = 0;
                     }
                 }
@@ -1181,6 +1225,17 @@ extern "C" void app_main(void)
              static_cast<int>(motor.sensor_direction));
 
     targetValue = 0.0f;
+
+    const picker::gripper::BoardHooks pickerHooks = {
+        pickerEnableMotor,
+        pickerDisableMotor,
+        pickerHoldPosition,
+        pickerMotorAngleDeg,
+        pickerMotorCurrentA,
+        pickerBoardTemperatureC,
+    };
+    picker::gripper::begin(pickerHooks);
+    picker::proto::begin(pickerReply);
 
     xTaskCreatePinnedToCore(focTask, "foc", 8192, nullptr, 20, &focTaskHandle, 1);
     xTaskCreatePinnedToCore(consoleTask, "console", 4096, nullptr, 5, nullptr, 0);

@@ -143,6 +143,23 @@ latency.
 `V` exists because a serial log cannot show jitter: it is a few degrees at tens of Hz, and
 polling `s` at ~16 Hz aliases it away.
 
+## Gripper protocol (M0 skeleton)
+
+The `Picker` branch adds a business layer on top of the tuning commands, same prefix style as
+Dummy, sharing UART0: lines starting with `!` `#` `>` go to the business layer, everything else
+still takes the tuning path above.
+
+| Command | Meaning | Reply |
+| --- | --- | --- |
+| `!START` | enable and hold the current angle | `Started ok` |
+| `!STOP` | emergency stop: target = current angle, then disable (Dummy behaviour, jaws release) | `Stopped ok` |
+| `!DISABLE` | disable the driver | `Disabled ok` |
+| `#STATUS` | state, object status, opening, iq, temperature, fault | `ok <state> <obj> <open> <iq> <temp> <fault>` |
+
+`>` motion arrives in M1 and currently answers `error motion not implemented`. Opening and
+temperature read `nan` in `#STATUS`: travel is not calibrated yet, NTC and nFAULT are wired in
+M2.
+
 ## Notes worth knowing
 
 - **MT6816 needs CS setup/hold time.** Without it the first bit after CS is sampled too early,
