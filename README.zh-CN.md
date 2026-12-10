@@ -145,7 +145,7 @@ A、B 两相相差 12 µs。那个阻塞等待买到的是正确性，不只是�
 
 | 命令 | 含义 | 响应 |
 | --- | --- | --- |
-| `!START` | 使能并保持当前角度 | `Started ok` |
+| `!START` | 使能并保持当前角度（运动类命令也会自动使能，可不发） | `Started ok` |
 | `!STOP` | 目标置为当前角度后断使能（与 Dummy 一致，会松爪） | `Stopped ok` |
 | `!DISABLE` | 断使能 | `Disabled ok` |
 | `>P[,I[,S]]` | 走到开口 `P`%，力度 `I` A（默认取 `force`），速度 `S`% | `ok pos/contact <open> <iq> <err>` |

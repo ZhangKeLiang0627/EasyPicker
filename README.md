@@ -153,7 +153,7 @@ still takes the tuning path above.
 
 | Command | Meaning | Reply |
 | --- | --- | --- |
-| `!START` | enable and hold the current angle | `Started ok` |
+| `!START` | enable and hold the current angle (motion commands self-enable, so this is optional) | `Started ok` |
 | `!STOP` | target = current angle, then disable (Dummy behaviour, jaws release) | `Stopped ok` |
 | `!DISABLE` | disable the driver | `Disabled ok` |
 | `>P[,I[,S]]` | move to opening `P`%, force `I` A (defaults to `force`), speed `S`% | `ok pos/contact <open> <iq> <err>` |

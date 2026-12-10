@@ -970,9 +970,22 @@ namespace picker
             return readVelocityRadS();
         }
 
+        bool ensureEnabled()
+        {
+            if (state == State::fault)
+            {
+                return false;
+            }
+            if (state == State::disabled)
+            {
+                start();
+            }
+            return true;
+        }
+
         MotionResult calibrate()
         {
-            if (state == State::disabled)
+            if (!ensureEnabled())
             {
                 return MotionResult::rejected;
             }
@@ -993,13 +1006,13 @@ namespace picker
 
         MotionResult moveTo(float _openingPercent, float _forceA, float _speedPercent)
         {
-            if (state == State::disabled)
-            {
-                return MotionResult::rejected;
-            }
             if (!calibrated)
             {
                 return MotionResult::notCalibrated;
+            }
+            if (!ensureEnabled())
+            {
+                return MotionResult::rejected;
             }
             if (job == Job::hold)
             {
@@ -1021,13 +1034,13 @@ namespace picker
 
         MotionResult grip(float _forceA)
         {
-            if (state == State::disabled)
-            {
-                return MotionResult::rejected;
-            }
             if (!calibrated)
             {
                 return MotionResult::notCalibrated;
+            }
+            if (!ensureEnabled())
+            {
+                return MotionResult::rejected;
             }
             if (job == Job::hold)
             {
@@ -1045,13 +1058,13 @@ namespace picker
 
         MotionResult release()
         {
-            if (state == State::disabled)
-            {
-                return MotionResult::rejected;
-            }
             if (!calibrated)
             {
                 return MotionResult::notCalibrated;
+            }
+            if (!ensureEnabled())
+            {
+                return MotionResult::rejected;
             }
             if (job == Job::hold)
             {

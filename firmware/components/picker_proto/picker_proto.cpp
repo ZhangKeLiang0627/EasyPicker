@@ -167,7 +167,13 @@ namespace picker
 
             void respondRejected()
             {
-                if (gripper::status().state == gripper::State::disabled)
+                const gripper::State live = gripper::status().state;
+                if (live == gripper::State::fault)
+                {
+                    respond("error fault, send !START to clear");
+                    return;
+                }
+                if (live == gripper::State::disabled)
                 {
                     respond("error disabled");
                     return;
@@ -313,13 +319,9 @@ namespace picker
                     {
                         respond("ok homing");
                     }
-                    else if (result == gripper::MotionResult::rejected)
-                    {
-                        respond("error home needs idle motor");
-                    }
                     else
                     {
-                        respond("error home failed");
+                        respondRejected();
                     }
                     return;
                 }
