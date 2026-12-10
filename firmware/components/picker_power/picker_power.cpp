@@ -181,7 +181,6 @@ namespace picker
             {
                 return;
             }
-            lastSampleUs = nowUs;
 
             float celsius = NAN;
             float millivolts = NAN;
@@ -189,6 +188,7 @@ namespace picker
             {
                 return;
             }
+            lastSampleUs = nowUs;
 
             filteredCelsius = std::isfinite(filteredCelsius)
                                   ? filteredCelsius + kFilterAlpha * (celsius - filteredCelsius)
@@ -212,18 +212,12 @@ namespace picker
 
         float voltageMillivolts()
         {
-            float celsius = NAN;
-            float millivolts = NAN;
-            if (!readCelsius(&celsius, &millivolts))
-            {
-                return NAN;
-            }
-            return millivolts;
+            return lastMillivolts;
         }
 
         float ntcOhm()
         {
-            const float millivolts = voltageMillivolts();
+            const float millivolts = lastMillivolts;
             if (!std::isfinite(millivolts) || millivolts <= 0.0f)
             {
                 return NAN;

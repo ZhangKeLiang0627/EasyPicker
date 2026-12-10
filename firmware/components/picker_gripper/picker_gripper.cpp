@@ -1208,32 +1208,39 @@ namespace picker
             refreshCalibrated();
         }
 
-        bool setParameter(const char* _key, float _value)
+        bool setParameter(const char* _key, float _value, float* _applied)
         {
             if (_key == nullptr || !std::isfinite(_value))
             {
                 return false;
             }
 
+            float applied = _value;
+
             if (strcmp(_key, "force") == 0)
             {
                 cfg.defaultForceA = clampf(_value, 0.05f, cfg.maxCurrentA);
+                applied = cfg.defaultForceA;
             }
             else if (strcmp(_key, "maxcur") == 0)
             {
                 cfg.maxCurrentA = clampf(_value, 0.05f, 1.20f);
+                applied = cfg.maxCurrentA;
             }
             else if (strcmp(_key, "stallcur") == 0)
             {
                 cfg.stallCurrentA = clampf(_value, 0.02f, cfg.maxCurrentA);
+                applied = cfg.stallCurrentA;
             }
             else if (strcmp(_key, "speed") == 0)
             {
                 cfg.travelSpeedPercent = clampf(_value, 5.0f, 100.0f);
+                applied = cfg.travelSpeedPercent;
             }
             else if (strcmp(_key, "hold") == 0)
             {
                 cfg.holdRatio = clampf(_value, 0.20f, 1.0f);
+                applied = cfg.holdRatio;
             }
             else if (strcmp(_key, "polar") == 0)
             {
@@ -1247,18 +1254,22 @@ namespace picker
                     const float span = fabsf(travelSpanDeg());
                     cfg.closedAngleDeg = (cfg.openPolarity > 0) ? -span : span;
                 }
+                applied = static_cast<float>(cfg.openPolarity);
             }
             else if (strcmp(_key, "backlash") == 0)
             {
                 cfg.backlashDeg = clampf(_value, 0.0f, 20.0f);
+                applied = cfg.backlashDeg;
             }
             else if (strcmp(_key, "kt") == 0)
             {
                 cfg.torqueNmPerA = clampf(_value, 0.001f, 1.0f);
+                applied = cfg.torqueNmPerA;
             }
             else if (strcmp(_key, "radius") == 0)
             {
                 cfg.pinionRadiusMm = clampf(_value, 0.5f, 50.0f);
+                applied = cfg.pinionRadiusMm;
             }
             else if (strcmp(_key, "node") == 0)
             {
@@ -1267,14 +1278,17 @@ namespace picker
                     return false;
                 }
                 cfg.nodeId = static_cast<uint8_t>(_value);
+                applied = static_cast<float>(cfg.nodeId);
             }
             else if (strcmp(_key, "led") == 0)
             {
                 cfg.brightnessPercent = static_cast<uint8_t>(clampf(_value, 0.0f, 100.0f));
+                applied = static_cast<float>(cfg.brightnessPercent);
             }
             else if (strcmp(_key, "stall") == 0)
             {
                 cfg.stallCurrentA = clampf(_value, 0.02f, 0.50f);
+                applied = cfg.stallCurrentA;
             }
             else
             {
@@ -1282,6 +1296,10 @@ namespace picker
             }
 
             refreshCalibrated();
+            if (_applied != nullptr)
+            {
+                *_applied = applied;
+            }
             return true;
         }
 

@@ -109,7 +109,7 @@ namespace picker
         bool loadConfig();
         bool saveConfig();
         void resetConfig();
-        bool setParameter(const char* _key, float _value);
+        bool setParameter(const char* _key, float _value, float* _applied = nullptr);
         float forceNewton(float _ampere);
 
         float openingPercent();

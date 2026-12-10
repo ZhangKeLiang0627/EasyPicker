@@ -155,14 +155,15 @@ namespace picker
                     respond("error param needs value");
                     return;
                 }
-                if (!gripper::setParameter(key, values[0]))
+                float applied = 0.0f;
+                if (!gripper::setParameter(key, values[0], &applied))
                 {
                     respond("error unknown param");
                     return;
                 }
 
                 char line[96];
-                snprintf(line, sizeof(line), "ok %s=%.3f", key, static_cast<double>(values[0]));
+                snprintf(line, sizeof(line), "ok %s=%.3f", key, static_cast<double>(applied));
                 respond(line);
             }
 
