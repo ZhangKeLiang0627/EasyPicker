@@ -79,17 +79,24 @@ namespace
     constexpr float kCalibrationRail = 3.0f;
     constexpr float kCurrentSenseMvPerAmp = 271.2f;
     constexpr float kCurrentLimit = 1.5f;
-    // 2808 spec sheet: 4.5 ohm phase resistance, 3.4 mH line inductance. The
-    // library's own bandwidth formula (P = L*2pi*BW, I = R*2pi*BW) is unstable
-    // here even at 20 Hz, because the low-side sampling delay dominates the
-    // phase margin. These values were found by a stability grid on the previous
-    // motor and carried over: 0.2/20 is stable but slow, 0.5/100 is unstable,
-    // 2.0/100 is the sweet spot.
-    constexpr float kCurrentPidP = 2.0f;
-    constexpr float kCurrentPidI = 100.0f;
-    constexpr float kVelocityPidP = 0.25f;
+    // 2808 spec sheet: 4.5 ohm phase resistance, 3.4 mH line inductance.
+    //
+    // The current loop is deliberately slower than the library's bandwidth
+    // formula suggests. Holding still at a 24 V rail leaves each phase carrying
+    // tens of millivolts, so the shunt mostly reports the conversion's own
+    // noise; a 2.0/100 loop amplified that into a few hundred milliamps of
+    // ripple, and the position loop turned the ripple into a visible twitch.
+    // Halving both terms drops the ripple below what the encoder can resolve
+    // without giving up response a gripper needs.
+    //
+    // The velocity filter is long for the same reason. Velocity is a difference
+    // of two quantised angle readings, so its noise sits two orders of magnitude
+    // above the position noise and lands straight on the current target.
+    constexpr float kCurrentPidP = 1.0f;
+    constexpr float kCurrentPidI = 50.0f;
+    constexpr float kVelocityPidP = 0.40f;
     constexpr float kVelocityPidI = 1.0f;
-    constexpr float kVelocityLpf = 0.03f;
+    constexpr float kVelocityLpf = 0.12f;
     constexpr float kAnglePidP = 8.0f;
     // 30 rad/s lets a 30 deg step overshoot by 1.3 deg; 10 rad/s brings it to
     // 0.2 deg while keeping the step time reasonable.
