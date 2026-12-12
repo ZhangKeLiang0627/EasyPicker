@@ -49,7 +49,7 @@ namespace picker
 
             constexpr float kIdleHoldCurrentA = 0.08f;
             constexpr float kIdleHoldVelocityRadS = 1.5f;
-            constexpr float kIdleBreakfreeCurrentA = 0.60f;
+            constexpr float kIdleBreakfreeCurrentA = 0.90f;
             constexpr float kIdleRecoverVelocityRadS = 3.0f;
             constexpr float kIdleGuardDeg = 1.5f;
             constexpr float kIdleSettleDeg = 0.8f;
@@ -72,11 +72,11 @@ namespace picker
             constexpr float kMaxTravelVelocityRadS = 9.0f;
             constexpr uint32_t kMoveTimeoutMarginMs = 1500;
 
-            constexpr float kTravelCurrentA = 0.60f;
+            constexpr float kTravelCurrentA = 0.90f;
             constexpr float kApproachRatio = 0.12f;
 
             constexpr float kHomeVelocityRadS = 2.0f;
-            constexpr float kHomeCurrentA = 0.45f;
+            constexpr float kHomeCurrentA = 0.70f;
             constexpr float kHomePressRatio = 0.35f;
             constexpr float kHomeStillDeg = 0.3f;
             constexpr uint32_t kHomeSampleMs = 200;
@@ -295,18 +295,18 @@ namespace picker
             float angleFromOpening(float _percent)
             {
                 const float softOpen = softOpenAngleDeg();
-                return softOpen + (cfg.closedAngleDeg - softOpen) * _percent / 100.0f;
+                return cfg.closedAngleDeg + (softOpen - cfg.closedAngleDeg) * _percent / 100.0f;
             }
 
             float openingFromAngle(float _deg)
             {
                 const float softOpen = softOpenAngleDeg();
-                const float span = cfg.closedAngleDeg - softOpen;
+                const float span = softOpen - cfg.closedAngleDeg;
                 if (!std::isfinite(_deg) || fabsf(span) < 1.0f)
                 {
                     return NAN;
                 }
-                const float raw = (_deg - softOpen) / span * 100.0f;
+                const float raw = (_deg - cfg.closedAngleDeg) / span * 100.0f;
                 if (raw <= kEndSnapPercent)
                 {
                     return 0.0f;
@@ -323,13 +323,13 @@ namespace picker
                 cfg.openAngleDeg = 0.0f;
                 cfg.closedAngleDeg = 0.0f;
                 cfg.referenceDeg = NAN;
-                cfg.stallCurrentA = 0.12f;
-                cfg.maxCurrentA = 0.60f;
+                cfg.stallCurrentA = 0.20f;
+                cfg.maxCurrentA = 1.00f;
                 cfg.holdRatio = 1.00f;
-                cfg.defaultForceA = 0.30f;
-                cfg.travelSpeedPercent = 50.0f;
+                cfg.defaultForceA = 0.50f;
+                cfg.travelSpeedPercent = 35.0f;
                 cfg.backlashDeg = 0.0f;
-                cfg.torqueNmPerA = 0.05f;
+                cfg.torqueNmPerA = 0.0764f;
                 cfg.pinionRadiusMm = 4.0f;
                 cfg.openPolarity = 1;
                 cfg.nodeId = 7;
@@ -681,9 +681,9 @@ namespace picker
                 const float error = fabsf(jobTargetDeg - angle);
 
                 const float spanForLimit = fabsf(travelSpanDeg());
-                const float desiredCurrent = (spanForLimit > 1.0f && error > spanForLimit * kApproachRatio)
-                                                 ? fminf(fmaxf(kTravelCurrentA, jobForceA), cfg.maxCurrentA)
-                                                 : jobForceA;
+                const bool approachEnd = !increasing && error <= spanForLimit * kApproachRatio;
+                const float travelCurrent = fminf(fmaxf(kTravelCurrentA, jobForceA), cfg.maxCurrentA);
+                const float desiredCurrent = (spanForLimit > 1.0f && !approachEnd) ? travelCurrent : jobForceA;
                 if (fabsf(desiredCurrent - appliedCurrentA) > 0.01f && board.applyLimits != nullptr)
                 {
                     board.applyLimits(desiredCurrent, jobVelocityRadS);
