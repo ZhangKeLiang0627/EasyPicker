@@ -89,14 +89,16 @@ namespace
     // Halving both terms drops the ripple below what the encoder can resolve
     // without giving up response a gripper needs.
     //
-    // The velocity filter is long for the same reason. Velocity is a difference
-    // of two quantised angle readings, so its noise sits two orders of magnitude
-    // above the position noise and lands straight on the current target.
+    // Velocity filter: long enough to smooth the quantised-difference velocity
+    // noise, short enough not to lag the position loop. 0.12 s cost the 60 deg
+    // step enough phase margin to limit-cycle at ~15 Hz (~40 deg pk-pk); 0.05 s
+    // settles it with <0.5 % overshoot and ~0.1 deg residual, and holds still
+    // slightly tighter than before.
     constexpr float kCurrentPidP = 1.0f;
     constexpr float kCurrentPidI = 50.0f;
     constexpr float kVelocityPidP = 0.40f;
     constexpr float kVelocityPidI = 1.0f;
-    constexpr float kVelocityLpf = 0.12f;
+    constexpr float kVelocityLpf = 0.05f;
     constexpr float kAnglePidP = 8.0f;
     // 30 rad/s lets a 30 deg step overshoot by 1.3 deg; 10 rad/s brings it to
     // 0.2 deg while keeping the step time reasonable.
