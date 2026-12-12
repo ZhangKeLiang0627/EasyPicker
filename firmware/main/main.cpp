@@ -99,7 +99,7 @@ namespace
     constexpr float kVelocityPidP = 0.40f;
     constexpr float kVelocityPidI = 1.0f;
     constexpr float kVelocityLpf = 0.05f;
-    constexpr float kAnglePidP = 8.0f;
+    constexpr float kAnglePidP = 5.0f;
     // 30 rad/s lets a 30 deg step overshoot by 1.3 deg; 10 rad/s brings it to
     // 0.2 deg while keeping the step time reasonable.
     constexpr float kAngleVelocityLimit = 10.0f;
