@@ -134,6 +134,7 @@ namespace picker
             float jobTargetDeg = 0.0f;
             float jobForceA = 0.0f;
             float jobVelocityRadS = 0.0f;
+            bool jobIncreasingOpening = false;
             float appliedCurrentA = 0.0f;
             float jobTravelDeg = 0.0f;
             uint32_t jobDeadlineMs = 0;
@@ -331,7 +332,7 @@ namespace picker
                 cfg.backlashDeg = 0.0f;
                 cfg.torqueNmPerA = 0.0764f;
                 cfg.pinionRadiusMm = 4.0f;
-                cfg.openPolarity = 1;
+                cfg.openPolarity = -1;
                 cfg.nodeId = 7;
                 cfg.brightnessPercent = 80;
             }
@@ -356,6 +357,15 @@ namespace picker
                 holding = false;
                 holdDriftSinceMs = 0;
                 regripCount = 0;
+            }
+
+            void invalidateCalibration()
+            {
+                cfg.openAngleDeg = 0.0f;
+                cfg.closedAngleDeg = 0.0f;
+                cfg.referenceDeg = NAN;
+                clearHolding();
+                calibrated = false;
             }
 
             void applyIdleLimits(float _currentA, float _velocityRadS)
@@ -484,6 +494,7 @@ namespace picker
                 jobVelocityRadS = velocityRadS;
                 appliedCurrentA = force;
                 jobTravelDeg = fabsf(travelSpanDeg());
+                jobIncreasingOpening = _increasingOpening;
                 settleSinceMs = 0;
                 state = _increasingOpening ? State::opening : State::closing;
                 object = ObjectStatus::moving;
@@ -670,7 +681,7 @@ namespace picker
             {
                 const float angle = motorDeg();
                 const float velocity = readVelocityRadS();
-                const bool increasing = jobTargetDeg > angle;
+                const bool increasing = jobIncreasingOpening;
 
                 if (!std::isfinite(angle))
                 {
@@ -1249,11 +1260,7 @@ namespace picker
                     return false;
                 }
                 cfg.openPolarity = (_value > 0.0f) ? 1 : -1;
-                if (calibrated)
-                {
-                    const float span = fabsf(travelSpanDeg());
-                    cfg.closedAngleDeg = (cfg.openPolarity > 0) ? -span : span;
-                }
+                invalidateCalibration();
                 applied = static_cast<float>(cfg.openPolarity);
             }
             else if (strcmp(_key, "backlash") == 0)
