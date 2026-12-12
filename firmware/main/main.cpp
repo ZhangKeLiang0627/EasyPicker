@@ -56,7 +56,7 @@ namespace
     constexpr int kPinNtcAdc = 10;
 
     constexpr int kPolePairs = 7;
-    constexpr float kSupplyVoltage = 12.0f;
+    constexpr float kSupplyVoltage = 24.0f;
     // The q-axis voltage ceiling: how large a command the current loop may hand to
     // the modulator. Derived, never chosen - SVPWM's midpoint clamp keeps the phase
     // voltages inside 0..Vdc only while the command stays under Vdc/sqrt(3). Past
@@ -73,17 +73,18 @@ namespace
     // LowsideCurrentSense::calibrateOffsets() drives all three phases with
     // setPwm(voltage_limit/2), so the duty it produces is voltage_limit/(2*Vdc).
     // The routine does not synchronise with the carrier - it takes 2000 samples
-    // wherever they land - so at a 12 V rail (50 % duty) about half fall on the
-    // high side and the offsets come out wrong. 3.0 V puts that duty at 12.5 %
-    // with an 87 % low-side window, which is what this board calibrates cleanly at.
+    // wherever they land - so at the full rail (50 % duty) about half fall on the
+    // high side and the offsets come out wrong. 3.0 V puts that duty at 6.25 % on
+    // this board's 24 V rail, leaving a 94 % low-side window to calibrate in.
     constexpr float kCalibrationRail = 3.0f;
     constexpr float kCurrentSenseMvPerAmp = 271.2f;
-    constexpr float kCurrentLimit = 0.3f;
-    // Measured phase resistance 5.563 ohm, inductance 1.598 mH. The library's
-    // own bandwidth formula (P = L*2pi*BW, I = R*2pi*BW) is unstable here even
-    // at 20 Hz, because the low-side sampling delay dominates the phase margin.
-    // These values were found by a stability grid instead: 0.2/20 is stable but
-    // slow (torque rise 32 ms), 0.5/100 is unstable, 2.0/100 is the sweet spot.
+    constexpr float kCurrentLimit = 1.5f;
+    // 2808 spec sheet: 4.5 ohm phase resistance, 3.4 mH line inductance. The
+    // library's own bandwidth formula (P = L*2pi*BW, I = R*2pi*BW) is unstable
+    // here even at 20 Hz, because the low-side sampling delay dominates the
+    // phase margin. These values were found by a stability grid on the previous
+    // motor and carried over: 0.2/20 is stable but slow, 0.5/100 is unstable,
+    // 2.0/100 is the sweet spot.
     constexpr float kCurrentPidP = 2.0f;
     constexpr float kCurrentPidI = 100.0f;
     constexpr float kVelocityPidP = 0.25f;
