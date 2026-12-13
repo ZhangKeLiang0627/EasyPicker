@@ -17,7 +17,8 @@ namespace picker
             constexpr const char* kTag = "picker";
             constexpr const char* kNamespace = "picker";
             constexpr const char* kBlobKey = "config";
-            constexpr uint32_t kBlobMagic = 0x5049434C;
+            constexpr uint32_t kBlobMagic = 0x5049434D;
+            constexpr uint32_t kBlobMagicPrev = 0x5049434C;
             constexpr uint32_t kBlobMagicLegacy = 0x5049434B;
 
             constexpr float kRadToDeg = 57.2957795131f;
@@ -49,7 +50,9 @@ namespace picker
 
             constexpr float kIdleHoldCurrentA = 0.08f;
             constexpr float kIdleHoldVelocityRadS = 1.5f;
+            constexpr float kMaxCurrentCeilingA = 1.00f;
             constexpr float kDefaultMaxCurrentA = 1.00f;
+            constexpr float kMinCurrentA = 0.05f;
             constexpr float kIdleEndHoldCurrentA = 0.45f;
             constexpr float kIdleBreakfreeCurrentA = 1.00f;
             constexpr float kIdleRecoverVelocityRadS = 8.0f;
@@ -101,6 +104,8 @@ namespace picker
             BoardHooks board = {};
             ReplySink reply = nullptr;
             Config cfg = {};
+            float persistedMaxCurrentA = kDefaultMaxCurrentA;
+            bool suspended = false;
 
             State state = State::disabled;
             ObjectStatus object = ObjectStatus::atTarget;
@@ -987,7 +992,7 @@ namespace picker
 
         void update()
         {
-            if (state == State::disabled)
+            if (suspended || state == State::disabled)
             {
                 return;
             }
@@ -1057,8 +1062,24 @@ namespace picker
             object = ObjectStatus::atTarget;
         }
 
+        void suspend()
+        {
+            suspended = true;
+        }
+
+        void resume()
+        {
+            suspended = false;
+        }
+
+        bool isSuspended()
+        {
+            return suspended;
+        }
+
         void start()
         {
+            suspended = false;
             fault = FaultCode::none;
             object = ObjectStatus::atTarget;
             stopJob();
@@ -1073,6 +1094,7 @@ namespace picker
 
         void stop()
         {
+            suspended = false;
             stopJob();
             clearHolding();
             holdCurrentAngle();
@@ -1198,7 +1220,7 @@ namespace picker
             nvs_close(handle);
 
             if (err != ESP_OK || length != sizeof(blob) ||
-                (blob.magic != kBlobMagic && blob.magic != kBlobMagicLegacy))
+                (blob.magic != kBlobMagic && blob.magic != kBlobMagicPrev && blob.magic != kBlobMagicLegacy))
             {
                 refreshCalibrated();
                 return false;
@@ -1211,11 +1233,19 @@ namespace picker
                 cfg.referenceDeg = blob.config.referenceDeg;
                 cfg.openPolarity = blob.config.openPolarity;
                 cfg.nodeId = blob.config.nodeId;
+                persistedMaxCurrentA = cfg.maxCurrentA;
                 refreshCalibrated();
                 return true;
             }
 
             cfg = blob.config;
+            if (blob.magic == kBlobMagicPrev)
+            {
+                cfg.maxCurrentA = kDefaultMaxCurrentA;
+                cfg.stallCurrentA = fminf(cfg.stallCurrentA, cfg.maxCurrentA);
+                cfg.defaultForceA = fminf(cfg.defaultForceA, cfg.maxCurrentA);
+            }
+            persistedMaxCurrentA = cfg.maxCurrentA;
             refreshCalibrated();
             return true;
         }
@@ -1231,15 +1261,43 @@ namespace picker
             Persisted blob = {};
             blob.magic = kBlobMagic;
             blob.config = cfg;
+
             if (!_persistRuntime)
             {
-                blob.config.maxCurrentA = kDefaultMaxCurrentA;
+                Persisted stored = {};
+                size_t storedLength = sizeof(stored);
+                const bool hasStored = nvs_get_blob(handle, kBlobKey, &stored, &storedLength) == ESP_OK &&
+                                       storedLength == sizeof(stored) &&
+                                       stored.magic == kBlobMagic;
+                if (hasStored)
+                {
+                    blob.config = stored.config;
+                }
+
+                blob.config.openAngleDeg = cfg.openAngleDeg;
+                blob.config.closedAngleDeg = cfg.closedAngleDeg;
+                blob.config.referenceDeg = cfg.referenceDeg;
+                blob.config.openPolarity = cfg.openPolarity;
+
+                if (!hasStored)
+                {
+                    blob.config.maxCurrentA = persistedMaxCurrentA;
+                }
             }
 
             const esp_err_t err = nvs_set_blob(handle, kBlobKey, &blob, sizeof(blob));
             const esp_err_t commitErr = (err == ESP_OK) ? nvs_commit(handle) : err;
             nvs_close(handle);
-            return commitErr == ESP_OK;
+
+            if (commitErr != ESP_OK)
+            {
+                return false;
+            }
+            if (_persistRuntime)
+            {
+                persistedMaxCurrentA = cfg.maxCurrentA;
+            }
+            return true;
         }
 
         void resetConfig()
@@ -1264,7 +1322,7 @@ namespace picker
             }
             else if (strcmp(_key, "maxcur") == 0)
             {
-                cfg.maxCurrentA = clampf(_value, 0.05f, 1.20f);
+                cfg.maxCurrentA = clampf(_value, kMinCurrentA, kMaxCurrentCeilingA);
                 applied = cfg.maxCurrentA;
             }
             else if (strcmp(_key, "stallcur") == 0)
@@ -1337,6 +1395,20 @@ namespace picker
                 *_applied = applied;
             }
             return true;
+        }
+
+        bool setMaxCurrentPersistent(float _ampere)
+        {
+            if (!setParameter("maxcur", _ampere))
+            {
+                return false;
+            }
+            return saveConfig(true);
+        }
+
+        float persistedMaxCurrent()
+        {
+            return persistedMaxCurrentA;
         }
 
         float openingPercent()

@@ -95,6 +95,9 @@ namespace picker
         void begin(const BoardHooks& _hooks);
         void setReplySink(ReplySink _sink);
         void update();
+        void suspend();
+        void resume();
+        bool isSuspended();
         void start();
         void stop();
         void reportFault(FaultCode _code);
@@ -110,6 +113,8 @@ namespace picker
         bool saveConfig(bool _persistRuntime = true);
         void resetConfig();
         bool setParameter(const char* _key, float _value, float* _applied = nullptr);
+        bool setMaxCurrentPersistent(float _ampere);
+        float persistedMaxCurrent();
         float forceNewton(float _ampere);
 
         float openingPercent();

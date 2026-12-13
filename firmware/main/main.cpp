@@ -78,7 +78,9 @@ namespace
     // this board's 24 V rail, leaving a 94 % low-side window to calibrate in.
     constexpr float kCalibrationRail = 3.0f;
     constexpr float kCurrentSenseMvPerAmp = 271.2f;
-    constexpr float kCurrentLimit = 1.5f;
+    constexpr float kCurrentLimit = 1.0f;
+    constexpr float kDebugStepCurrentCapA = 0.40f;
+    constexpr float kDebugStepVelocityCapRadS = 3.0f;
     // 2808 spec sheet: 4.5 ohm phase resistance, 3.4 mH line inductance.
     //
     // The current loop is deliberately slower than the library's bandwidth
@@ -369,13 +371,16 @@ namespace
                 break;
             case 'x':
             {
+                picker::gripper::suspend();
                 applyMode(MotionControlType::angle);
-                const float limitA = fminf(picker::gripper::config().maxCurrentA, 0.60f);
+                const float limitA = fminf(picker::gripper::config().maxCurrentA, kDebugStepCurrentCapA);
                 motor.updateCurrentLimit(limitA);
-                motor.updateVelocityLimit(3.0f);
+                motor.updateVelocityLimit(kDebugStepVelocityCapRadS);
+                motorEnabled = true;
+                motor.enable();
                 const float delta = value * 0.0174532925f;
                 targetValue = motor.shaft_angle + delta;
-                printf("angle target=%.3f rad (delta %.1f deg, limit %.2fA)\n",
+                printf("angle target=%.3f rad (delta %.1f deg, limit %.2fA, gripper suspended)\n",
                        static_cast<float>(targetValue), value, limitA);
                 break;
             }
@@ -407,6 +412,23 @@ namespace
                        static_cast<unsigned long>(focRateHz),
                        static_cast<unsigned long>(encoder.parityErrors()),
                        encoder.magnetMissing() ? 1 : 0);
+                printf("foc: mtgt=%.3f sp=%.3f vsp=%.3f ffs=%.3f | vlim=%.3f plim=%.3f ilim=%.3f cap=%.2f raw=%u\n",
+                       motor.target,
+                       motor.shaft_angle_sp,
+                       motor.shaft_velocity_sp,
+                       motor.feed_forward_velocity,
+                       motor.velocity_limit,
+                       motor.P_angle.limit,
+                       motor.current_limit,
+                       picker::gripper::config().maxCurrentA,
+                       static_cast<unsigned>(encoder.lastRaw()));
+                printf("foc2: dir=%d zel=%.3f pp=%d status=%d en=%d lpfA=%.3f\n",
+                       static_cast<int>(motor.sensor_direction),
+                       motor.zero_electric_angle,
+                       motor.pole_pairs,
+                       static_cast<int>(motor.motor_status),
+                       motor.enabled ? 1 : 0,
+                       motor.LPF_angle.Tf);
                 break;
             case 'D':
             {
@@ -723,12 +745,18 @@ namespace
                 }
             case 'j':
                 {
-                    // Same story: PID_velocity.limit is what actually bounds the torque
-                    // request under foc_current, and only updateCurrentLimit() refreshes it.
-                    const float cap = (value > 0.0f && value <= 5.0f) ? value : motor.current_limit;
-                    motor.updateCurrentLimit(cap);
-                    printf("ilim=%.2fA -> velocity PID limit %.2fA\n",
-                           motor.current_limit, motor.PID_velocity.limit);
+                    if (value <= 0.0f)
+                    {
+                        printf("ilim=%.2fA saved=%.2fA (ceiling 1.00A, j<A> persists)\n",
+                               picker::gripper::config().maxCurrentA,
+                               picker::gripper::persistedMaxCurrent());
+                        break;
+                    }
+                    const bool saved = picker::gripper::setMaxCurrentPersistent(value);
+                    const float applied = picker::gripper::config().maxCurrentA;
+                    motor.updateCurrentLimit(applied);
+                    printf("ilim=%.2fA saved=%d -> velocity PID limit %.2fA\n",
+                           applied, saved ? 1 : 0, motor.PID_velocity.limit);
                     break;
                 }
             case 'z':
@@ -749,9 +777,11 @@ namespace
                        torqueModeName(motor.torque_controller),
                        currentSense.initialized ? 1 : 0,
                        currentSense.driver != nullptr ? 1 : 0);
-                printf("mode: ulim=%.2fV ilim=%.2fA vlim=%.2f | velP=%.4f velI=%.4f velD=%.4f lpf=%.4f ramp=%.0f | angP=%.3f angLim=%.2f\n",
+                printf("mode: ulim=%.2fV ilim=%.2fA (live) cap=%.2fA (cfg) pidlim=%.2fA vlim=%.2f | velP=%.4f velI=%.4f velD=%.4f lpf=%.4f ramp=%.0f | angP=%.3f angLim=%.2f\n",
                        motor.voltage_limit,
                        motor.current_limit,
+                       picker::gripper::config().maxCurrentA,
+                       motor.PID_velocity.limit,
                        motor.velocity_limit,
                        motor.PID_velocity.P,
                        motor.PID_velocity.I,
@@ -1076,7 +1106,7 @@ namespace
                 break;
             }
             case 'h':
-                printf("e v t x n p i k s | M=mode T=trace A=dump C=cursense r F g L W P S D U m b O h\n");
+                printf("e v t x j n p i k s | M=mode T=trace A=dump C=cursense r F g L W P S D U m b O h\n");
                 break;
             default:
                 break;
@@ -1411,6 +1441,13 @@ extern "C" void app_main(void)
     };
     picker::gripper::begin(pickerHooks);
     picker::proto::begin(pickerReply);
+
+    // initFOC() leaves the bridge enabled with target 0 in velocity mode. The rack
+    // spring back-drives the pinion, the velocity integrator winds up to the current
+    // limit and both jaws clamp at that current right after boot. Park the bridge at
+    // the configured cap instead; nothing conducts until the gripper starts.
+    motor.updateCurrentLimit(picker::gripper::config().maxCurrentA);
+    motor.disable();
 
     const uint8_t dipValue = readDipValue();
     const uint8_t nodeId = static_cast<uint8_t>(dipValue + 1);
