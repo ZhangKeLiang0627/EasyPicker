@@ -167,7 +167,7 @@ still takes the tuning path above.
 | `#PARAM <k> <v>` | set one parameter (RAM only) | `ok <k>=<v>` |
 | `#SAVE` `#RESET` | persist to NVS / restore defaults | `Saved ok` `Reset ok` |
 | `#NODE` | node id from the DIP switch | `ok node=N` |
-| `#CAN [id]` | status / switch node and restart TWAI at runtime (**volatile**, reverts to the DIP value on boot) | `ok can run=.. busoff=.. node=.. rx=.. tx=.. err=.. rej=..` |
+| `#CAN [id]` | status / switch node and restart TWAI at runtime (**volatile**, reverts to the DIP value on boot) | `ok can run=.. busoff=.. node=.. rx=.. tx=.. err=.. rej=.. short=..` |
 | `#LED r,g,b` / `#LED 0` | lock a colour manually / hand back to the state machine | `ok led manual` `ok led auto` |
 | `#IMU` `#IMUREG` `#TAP` | attitude / raw registers / tap | `ok imu=…` `ok tap` `ok still` |
 | `#TEMP` | NTC temperature / divider millivolts / resistance | `ok temp=<C> mv=<mV> ohm=<Ω>` |
@@ -223,10 +223,17 @@ otherwise two nodes answer the same address and the replies collide.
 
 Every node also answers `node = 0` (broadcast), so a host can discover it without knowing its id.
 Broadcast frames are whitelisted, not blanket-accepted: `0x05`/`0x06`/`0x07` (motion), `0x30`/`0x31`
-(grip/release), `0x21`–`0x24`/`0x33` (queries) always pass, `0x01` passes only with value `0`
-(stop), and everything else — `0x02`, `0x11`, `0x12`–`0x1B`, `0x32`, `0x7E`, `0x7F` — is dropped
-and counted in `rej=` instead. A rejected broadcast is never answered: replying would make every
-node on the bus answer at once, and it does not count as "host alive" for the silence watchdog.
+(grip/release), `0x21`–`0x24` (queries) always pass, `0x01` passes only with value `0` (stop), and
+everything else — `0x02`, `0x11`, `0x12`–`0x1B`, `0x32`, `0x33`, `0x7E`, `0x7F` — is dropped and
+counted in `rej=` instead. A rejected broadcast is never answered: replying would make every node on
+the bus answer at once, and it does not count as "host alive" for the silence watchdog.
+
+`0x33` is excluded from broadcast on purpose: it pushes an 8-byte event frame, so a broadcast would
+make every gripper transmit simultaneously. It stays available as a unicast query.
+
+Commands that carry a payload (`0x01` `0x03` `0x04` `0x05` `0x06` `0x07` `0x11` `0x12`) require
+`DLC >= 4`. A short frame is dropped and counted in `short=` rather than decoded from zeroed bytes —
+otherwise a device sending an empty frame would look like `0x05 rev=0` (full open) or `0x01 stop`.
 
 | cmd | Meaning | cmd | Meaning |
 | --- | --- | --- | --- |
@@ -246,6 +253,13 @@ while idle or holding — otherwise a host that stops streaming would drop whate
 
 Serial and CAN are not arbitrated; whichever arrives is executed. The node id is owned by the DIP
 switch: both `#CAN <id>` and CAN `0x11` are volatile overrides that revert on reboot.
+
+`#HOME` persists the calibration but deliberately writes `maxcur` back to its default instead of the
+live value. The runtime current limit is something a host tunes per session (the Dummy host's
+SAFE LIM button writes `0x12`), and `#HOME` used to bake whatever limit was in effect into NVS — a
+single SAFE LIM press followed by any home left the gripper permanently capped at 0.30 A, which is
+below the rack's break-away torque and looks like "the motor has stopped working". Use `#SAVE` if
+you really want the current limit persisted.
 
 ### Frame of reference and calibration
 
@@ -267,8 +281,12 @@ Grip force is computed from `kt` (N·m/A) and `radius` (mm); `#FORCE` reports it
 `kt=0.0764` (the 2808 with KV125) and `radius=4.0`, 0.30 A is about 5.7 N — set `radius` to the real
 pinion pitch radius.
 
-Measured travel is **212.5°** (`open=0.0 / closed=-212.5`, open on the high-angle side). The rack
-has a tight spot mid-travel and stalls below 0.10 A, so long moves are boosted to 0.90 A (clamped by `maxcur`) and the
+Measured travel is **212.5–217.1°** across repeated homes (`open=0.0`, closed positive, open on the
+low-angle side). The spread is the honest number: home repeatability is only ±5°, because the rack
+seats into its hard stop over a couple of hundred milliseconds and the stall window closes while it
+is still creeping. Anything that needs absolute travel (opening percentage) inherits that ±2% error,
+so re-home after changing the mechanics rather than trusting a stored span. The rack has a tight
+spot mid-travel and stalls below 0.10 A, so long moves are boosted to 0.90 A (clamped by `maxcur`) and the
 last 12% of travel falls back to the commanded force to avoid overshooting the grip.
 
 ## Notes worth knowing

@@ -56,6 +56,7 @@ namespace picker
             uint32_t rxCount = 0;
             uint32_t txCount = 0;
             uint32_t errorCount = 0;
+            uint32_t shortFrameCount = 0;
             uint32_t rejectedBroadcastCount = 0;
             int txPin = -1;
             int rxPin = -1;
@@ -81,6 +82,10 @@ namespace picker
             bool transmit(uint8_t _cmd, uint8_t* _data, uint8_t _length)
             {
                 if (!running)
+                {
+                    return false;
+                }
+                if (_data == nullptr || _length > sizeof(twai_message_t::data))
                 {
                     return false;
                 }
@@ -132,6 +137,25 @@ namespace picker
                 }
             }
 
+            bool needsPayload(uint8_t _cmd)
+            {
+                switch (_cmd)
+                {
+                    case kCmdEnable:
+                    case kCmdSetCurrent:
+                    case kCmdSetVelocity:
+                    case kCmdSetPosition:
+                    case kCmdSetPositionTime:
+                    case kCmdSetPositionLimited:
+                    case kCmdSetNodeId:
+                    case kCmdSetCurrentLimit:
+                        return true;
+
+                    default:
+                        return false;
+                }
+            }
+
             bool isBroadcastAllowed(uint8_t _cmd, const uint8_t* _data)
             {
                 switch (_cmd)
@@ -140,7 +164,6 @@ namespace picker
                     case kCmdGetVelocity:
                     case kCmdGetPosition:
                     case kCmdGetOffset:
-                    case kCmdStatus:
                     case kCmdGrip:
                     case kCmdRelease:
                     case kCmdSetPosition:
@@ -162,7 +185,11 @@ namespace picker
 
             void dispatch(uint8_t _cmd, uint8_t* _data, uint8_t _length)
             {
-                (void)_length;
+                if (needsPayload(_cmd) && _length < sizeof(float))
+                {
+                    ++shortFrameCount;
+                    return;
+                }
                 ++rxCount;
 
                 switch (_cmd)
@@ -431,6 +458,7 @@ namespace picker
             result.txCount = txCount;
             result.errorCount = errorCount;
             result.rejectedBroadcastCount = rejectedBroadcastCount;
+            result.shortFrameCount = shortFrameCount;
             result.nodeId = nodeId;
             return result;
         }
@@ -442,14 +470,15 @@ namespace picker
                 return 0;
             }
             const int written = snprintf(_buffer, _size,
-                                         "can run=%d busoff=%d node=%u rx=%u tx=%u err=%u rej=%u",
+                                         "can run=%d busoff=%d node=%u rx=%u tx=%u err=%u rej=%u short=%u",
                                          running ? 1 : 0,
                                          busOff ? 1 : 0,
                                          static_cast<unsigned>(nodeId),
                                          static_cast<unsigned>(rxCount),
                                          static_cast<unsigned>(txCount),
                                          static_cast<unsigned>(errorCount),
-                                         static_cast<unsigned>(rejectedBroadcastCount));
+                                         static_cast<unsigned>(rejectedBroadcastCount),
+                                         static_cast<unsigned>(shortFrameCount));
             if (written < 0)
             {
                 return 0;

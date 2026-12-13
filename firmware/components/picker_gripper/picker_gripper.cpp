@@ -49,6 +49,7 @@ namespace picker
 
             constexpr float kIdleHoldCurrentA = 0.08f;
             constexpr float kIdleHoldVelocityRadS = 1.5f;
+            constexpr float kDefaultMaxCurrentA = 1.00f;
             constexpr float kIdleEndHoldCurrentA = 0.45f;
             constexpr float kIdleBreakfreeCurrentA = 1.00f;
             constexpr float kIdleRecoverVelocityRadS = 8.0f;
@@ -326,7 +327,7 @@ namespace picker
                 cfg.closedAngleDeg = 0.0f;
                 cfg.referenceDeg = NAN;
                 cfg.stallCurrentA = 0.20f;
-                cfg.maxCurrentA = 1.00f;
+                cfg.maxCurrentA = kDefaultMaxCurrentA;
                 cfg.holdRatio = 1.00f;
                 cfg.defaultForceA = 0.50f;
                 cfg.travelSpeedPercent = 35.0f;
@@ -706,7 +707,7 @@ namespace picker
                          static_cast<double>(cfg.closedAngleDeg));
                 respond(line);
                 homePhase = HomePhase::settled;
-                saveConfig();
+                saveConfig(false);
             }
 
             void updateMove(uint32_t _nowMs)
@@ -1219,7 +1220,7 @@ namespace picker
             return true;
         }
 
-        bool saveConfig()
+        bool saveConfig(bool _persistRuntime)
         {
             nvs_handle_t handle = 0;
             if (nvs_open(kNamespace, NVS_READWRITE, &handle) != ESP_OK)
@@ -1230,6 +1231,10 @@ namespace picker
             Persisted blob = {};
             blob.magic = kBlobMagic;
             blob.config = cfg;
+            if (!_persistRuntime)
+            {
+                blob.config.maxCurrentA = kDefaultMaxCurrentA;
+            }
 
             const esp_err_t err = nvs_set_blob(handle, kBlobKey, &blob, sizeof(blob));
             const esp_err_t commitErr = (err == ESP_OK) ? nvs_commit(handle) : err;
@@ -1316,9 +1321,9 @@ namespace picker
                 cfg.brightnessPercent = static_cast<uint8_t>(clampf(_value, 0.0f, 100.0f));
                 applied = static_cast<float>(cfg.brightnessPercent);
             }
-            else if (strcmp(_key, "stall") == 0)
+            else if (strcmp(_key, "stall") == 0 || strcmp(_key, "stallcur") == 0)
             {
-                cfg.stallCurrentA = clampf(_value, 0.02f, 0.50f);
+                cfg.stallCurrentA = clampf(_value, 0.02f, cfg.maxCurrentA);
                 applied = cfg.stallCurrentA;
             }
             else

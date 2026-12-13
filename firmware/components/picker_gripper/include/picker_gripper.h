@@ -107,7 +107,7 @@ namespace picker
 
         Config& config();
         bool loadConfig();
-        bool saveConfig();
+        bool saveConfig(bool _persistRuntime = true);
         void resetConfig();
         bool setParameter(const char* _key, float _value, float* _applied = nullptr);
         float forceNewton(float _ampere);
