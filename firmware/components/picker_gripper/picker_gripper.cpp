@@ -49,16 +49,17 @@ namespace picker
 
             constexpr float kIdleHoldCurrentA = 0.08f;
             constexpr float kIdleHoldVelocityRadS = 1.5f;
-            constexpr float kIdleBreakfreeCurrentA = 0.90f;
-            constexpr float kIdleRecoverVelocityRadS = 3.0f;
+            constexpr float kIdleEndHoldCurrentA = 0.45f;
+            constexpr float kIdleBreakfreeCurrentA = 1.00f;
+            constexpr float kIdleRecoverVelocityRadS = 8.0f;
             constexpr float kIdleGuardDeg = 1.5f;
             constexpr float kIdleSettleDeg = 0.8f;
-            constexpr uint32_t kIdleSampleMs = 200;
-            constexpr uint32_t kIdleRetryIntervalMs = 5000;
-            constexpr uint8_t kIdleMaxFails = 2;
+            constexpr uint32_t kIdleSampleMs = 120;
+            constexpr uint32_t kIdleRetryIntervalMs = 400;
+            constexpr uint8_t kIdleMaxFails = 6;
             constexpr uint32_t kIdleParkDelayMs = 400;
-            constexpr float kIdleWakeErrorDeg = 2.0f;
-            constexpr uint32_t kIdleWakeMs = 150;
+            constexpr float kIdleWakeErrorDeg = 1.2f;
+            constexpr uint32_t kIdleWakeMs = 50;
             constexpr float kIdleEndSlackDeg = 1.0f;
             constexpr float kIdleEndSlackRatio = 0.05f;
             constexpr float kIdleMotionDeg = 0.3f;
@@ -397,16 +398,21 @@ namespace picker
                 idleFailCount = 0;
             }
 
-            bool targetAtTravelEnd()
+            bool atTravelEnd(float _targetDeg)
             {
-                if (!std::isfinite(idleTargetDeg))
+                if (!std::isfinite(_targetDeg))
                 {
                     return false;
                 }
                 const float span = fabsf(cfg.closedAngleDeg - cfg.openAngleDeg);
                 const float slack = fmaxf(kIdleEndSlackDeg, span * kIdleEndSlackRatio);
-                return fabsf(idleTargetDeg - cfg.openAngleDeg) <= slack ||
-                       fabsf(idleTargetDeg - cfg.closedAngleDeg) <= slack;
+                return fabsf(_targetDeg - cfg.openAngleDeg) <= slack ||
+                       fabsf(_targetDeg - cfg.closedAngleDeg) <= slack;
+            }
+
+            bool targetAtTravelEnd()
+            {
+                return atTravelEnd(idleTargetDeg);
             }
 
             void parkIdle(uint32_t _nowMs)
@@ -462,6 +468,27 @@ namespace picker
                 idleWakeSinceMs = 0;
                 idleParkPending = !idleParkBlocked && targetAtTravelEnd();
                 idleParkSinceMs = nowMs() + kIdleParkDelayMs;
+            }
+
+            void holdAtTarget(float _targetDeg)
+            {
+                const float target = std::isfinite(_targetDeg) ? _targetDeg : motorDeg();
+                const bool atEnd = atTravelEnd(target);
+                applyIdleLimits(atEnd ? kIdleEndHoldCurrentA : kIdleHoldCurrentA,
+                                atEnd ? kIdleRecoverVelocityRadS : kIdleHoldVelocityRadS);
+                idleTargetDeg = target;
+                retargetIdle();
+                idleGuard = IdleGuard::quiet;
+                idleGuardMs = 0;
+                idleSampleMs = 0;
+                idleSampleDeg = motorDeg();
+                idleStallWindows = 0;
+                idleFailCount = 0;
+                idleParked = false;
+                idleWakeSinceMs = 0;
+                idleParkPending = false;
+                idleParkBlocked = atEnd;
+                idleParkSinceMs = 0;
             }
 
             void beginMove(float _targetDeg,
@@ -565,18 +592,23 @@ namespace picker
                     {
                         startHolding(contactAngleDeg, gripForceA);
                     }
+                    else
+                    {
+                        state = State::idle;
+                        holdAtTarget(targetDeg);
+                    }
                 }
                 else if (_result == MotionResult::arrived)
                 {
                     object = ObjectStatus::atTarget;
                     state = State::idle;
-                    applyIdleHold();
+                    holdAtTarget(targetDeg);
                 }
                 else
                 {
                     object = ObjectStatus::atTarget;
                     state = State::idle;
-                    applyIdleHold();
+                    holdAtTarget(targetDeg);
                 }
 
                 if (finished == Job::grip || finished == Job::move || finished == Job::release)
@@ -820,23 +852,15 @@ namespace picker
 
             void enterIdlePull(uint32_t _nowMs, float _angle)
             {
-                if (idleFailCount >= kIdleMaxFails)
-                {
-                    idleFailCount = 0;
-                    idleTargetDeg = _angle;
-                    idleGuard = IdleGuard::quiet;
-                    idleStallWindows = 0;
-                    applyIdleLimits(kIdleHoldCurrentA, kIdleHoldVelocityRadS);
-                    retargetIdle();
-                    return;
-                }
-
-                idleFailCount = static_cast<uint8_t>(idleFailCount + 1);
+                idleFailCount = (idleFailCount >= kIdleMaxFails)
+                                    ? 1
+                                    : static_cast<uint8_t>(idleFailCount + 1);
                 idleGuard = IdleGuard::pulling;
                 idleStallWindows = 0;
                 idleSampleMs = _nowMs;
                 idleSampleDeg = _angle;
                 applyIdleLimits(fminf(kIdleBreakfreeCurrentA, cfg.maxCurrentA), kIdleRecoverVelocityRadS);
+                retargetIdle();
             }
 
             void enterIdleRest(uint32_t _nowMs)
@@ -1315,6 +1339,11 @@ namespace picker
             return openingFromAngle(motorDeg());
         }
 
+        float openingAtAngle(float _deg)
+        {
+            return openingFromAngle(_deg);
+        }
+
         float motorAngleDeg()
         {
             return motorDeg();
@@ -1335,7 +1364,14 @@ namespace picker
             {
                 start();
             }
-            wakeIdle(nowMs());
+            if (idleParked || idleParkPending)
+            {
+                wakeIdle(nowMs());
+            }
+            else if (board.enableMotor != nullptr)
+            {
+                board.enableMotor();
+            }
             return true;
         }
 

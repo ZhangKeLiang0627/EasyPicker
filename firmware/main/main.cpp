@@ -370,9 +370,13 @@ namespace
             case 'x':
             {
                 applyMode(MotionControlType::angle);
+                const float limitA = fminf(picker::gripper::config().maxCurrentA, 0.60f);
+                motor.updateCurrentLimit(limitA);
+                motor.updateVelocityLimit(3.0f);
                 const float delta = value * 0.0174532925f;
                 targetValue = motor.shaft_angle + delta;
-                printf("angle target=%.3f rad (delta %.1f deg)\n", static_cast<float>(targetValue), value);
+                printf("angle target=%.3f rad (delta %.1f deg, limit %.2fA)\n",
+                       static_cast<float>(targetValue), value, limitA);
                 break;
             }
             case 'n':
@@ -1411,8 +1415,7 @@ extern "C" void app_main(void)
     const uint8_t dipValue = readDipValue();
     const uint8_t nodeId = static_cast<uint8_t>(dipValue + 1);
     picker::gripper::config().nodeId = nodeId;
-    ESP_LOGI(kTag, "dip=%u node id=%u%s", static_cast<unsigned>(dipValue), static_cast<unsigned>(nodeId),
-             (nodeId <= 6) ? " (conflicts with arm joint 1-6)" : "");
+    ESP_LOGI(kTag, "dip=%u node id=%u", static_cast<unsigned>(dipValue), static_cast<unsigned>(nodeId));
 
     picker::led::setBrightness(picker::gripper::config().brightnessPercent);
     if (!picker::led::begin(static_cast<int>(kPinLedData), kLedCount))
@@ -1428,10 +1431,10 @@ extern "C" void app_main(void)
         ESP_LOGW(kTag, "ntc pin unusable");
     }
 
-    if (picker::can::begin(kPinCanTx, kPinCanRx, 1000000, nodeId) && nodeId <= 6)
+    if (!picker::can::begin(kPinCanTx, kPinCanRx, 1000000, nodeId))
     {
-        ESP_LOGW(kTag, "can stopped: node %u would collide with an arm joint", static_cast<unsigned>(nodeId));
-        picker::can::stop();
+        ESP_LOGW(kTag, "can unavailable: tx=%d rx=%d node=%u",
+                 static_cast<int>(kPinCanTx), static_cast<int>(kPinCanRx), static_cast<unsigned>(nodeId));
     }
 
     xTaskCreatePinnedToCore(focTask, "foc", 8192, nullptr, 20, &focTaskHandle, 1);

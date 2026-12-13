@@ -113,6 +113,7 @@ namespace picker
         float forceNewton(float _ampere);
 
         float openingPercent();
+        float openingAtAngle(float _deg);
         float motorAngleDeg();
         float motorVelocityRadS();
 

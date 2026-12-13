@@ -167,7 +167,7 @@ still takes the tuning path above.
 | `#PARAM <k> <v>` | set one parameter (RAM only) | `ok <k>=<v>` |
 | `#SAVE` `#RESET` | persist to NVS / restore defaults | `Saved ok` `Reset ok` |
 | `#NODE` | node id from the DIP switch | `ok node=N` |
-| `#CAN [id]` | status / switch node and restart TWAI at runtime (**volatile**, reverts to the DIP value on boot) | `ok can run=.. busoff=.. node=.. rx=.. tx=.. err=..` |
+| `#CAN [id]` | status / switch node and restart TWAI at runtime (**volatile**, reverts to the DIP value on boot) | `ok can run=.. busoff=.. node=.. rx=.. tx=.. err=.. rej=..` |
 | `#LED r,g,b` / `#LED 0` | lock a colour manually / hand back to the state machine | `ok led manual` `ok led auto` |
 | `#IMU` `#IMUREG` `#TAP` | attitude / raw registers / tap | `ok imu=…` `ok tap` `ok still` |
 | `#TEMP` | NTC temperature / divider millivolts / resistance | `ok temp=<C> mv=<mV> ohm=<Ω>` |
@@ -217,8 +217,16 @@ told apart by a motionless window; exposing the residual lets the caller decide.
 
 `StdId = (node << 7) | cmd`, 1 Mbps, little-endian floats, `data[4]` as the done flag. 0x01–0x7F
 mirror Dummy command for command; 0x30 onwards is the gripper extension. The node id comes from a
-three-bit DIP switch as `id = value + 1`; ids 1–6 collide with arm joints, so the firmware stops
-TWAI and warns when it sees one.
+three-bit DIP switch as `id = value + 1`, so any id 1–8 answers on the bus — no id is refused.
+Ids 1–6 are the arm joint ids, so a gripper sharing a bus with an arm should be set to 7 or 8;
+otherwise two nodes answer the same address and the replies collide.
+
+Every node also answers `node = 0` (broadcast), so a host can discover it without knowing its id.
+Broadcast frames are whitelisted, not blanket-accepted: `0x05`/`0x06`/`0x07` (motion), `0x30`/`0x31`
+(grip/release), `0x21`–`0x24`/`0x33` (queries) always pass, `0x01` passes only with value `0`
+(stop), and everything else — `0x02`, `0x11`, `0x12`–`0x1B`, `0x32`, `0x7E`, `0x7F` — is dropped
+and counted in `rej=` instead. A rejected broadcast is never answered: replying would make every
+node on the bus answer at once, and it does not count as "host alive" for the silence watchdog.
 
 | cmd | Meaning | cmd | Meaning |
 | --- | --- | --- | --- |
@@ -256,11 +264,11 @@ by picking the nearest 360° equivalent: with more than 180° of travel, "neares
 full turn the wrong way into the opposite hard stop.
 
 Grip force is computed from `kt` (N·m/A) and `radius` (mm); `#FORCE` reports it in newtons. With
-the default `kt=0.050 / radius=4.0`, 0.30 A is about 3.75 N — set `radius` to the real pinion
-pitch radius.
+`kt=0.0764` (the 2808 with KV125) and `radius=4.0`, 0.30 A is about 5.7 N — set `radius` to the real
+pinion pitch radius.
 
-Measured travel is **210.7°** (`open=0.0 / closed=-210.7`, open on the high-angle side). The rack
-has a tight spot mid-travel and stalls below 0.10 A, so long moves are boosted to 0.60 A (clamped by `maxcur`) and the
+Measured travel is **212.5°** (`open=0.0 / closed=-212.5`, open on the high-angle side). The rack
+has a tight spot mid-travel and stalls below 0.10 A, so long moves are boosted to 0.90 A (clamped by `maxcur`) and the
 last 12% of travel falls back to the commanded force to avoid overshooting the grip.
 
 ## Notes worth knowing

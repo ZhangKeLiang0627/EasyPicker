@@ -20,6 +20,7 @@ namespace picker
             constexpr const char* kTag = "picker_can";
 
             constexpr uint8_t kCmdEnable = 0x01;
+            constexpr uint8_t kCmdCalibrate = 0x02;
             constexpr uint8_t kCmdSetCurrent = 0x03;
             constexpr uint8_t kCmdSetVelocity = 0x04;
             constexpr uint8_t kCmdSetPosition = 0x05;
@@ -40,6 +41,7 @@ namespace picker
 
             constexpr uint32_t kReplyTimeoutMs = 20;
             constexpr uint32_t kSilenceTimeoutMs = 1000;
+            constexpr float kDegreesPerRevolution = 360.0f;
 
             bool running = false;
             bool busOff = false;
@@ -54,6 +56,7 @@ namespace picker
             uint32_t rxCount = 0;
             uint32_t txCount = 0;
             uint32_t errorCount = 0;
+            uint32_t rejectedBroadcastCount = 0;
             int txPin = -1;
             int rxPin = -1;
             uint32_t bitrateHz = 1000000;
@@ -70,25 +73,9 @@ namespace picker
                 memcpy(_data, &_value, sizeof(_value));
             }
 
-            float travelRevolutions()
-            {
-                const picker::gripper::Config& cfg = picker::gripper::config();
-                return fabsf(cfg.closedAngleDeg - cfg.openAngleDeg) / 360.0f;
-            }
-
-            float openingFromRevolutions(float _revolutions)
-            {
-                const float travel = travelRevolutions();
-                if (travel < 1e-4f)
-                {
-                    return NAN;
-                }
-                return _revolutions / travel * 100.0f;
-            }
-
             float revolutionsFromAngle(float _angleDeg)
             {
-                return _angleDeg / 360.0f;
+                return _angleDeg / kDegreesPerRevolution;
             }
 
             bool transmit(uint8_t _cmd, uint8_t* _data, uint8_t _length)
@@ -123,7 +110,8 @@ namespace picker
             void handleSetPosition(const uint8_t* _data)
             {
                 const float revolutions = decodeFloat(_data);
-                const float percent = openingFromRevolutions(revolutions);
+                const float percent =
+                    picker::gripper::openingAtAngle(revolutions * kDegreesPerRevolution);
                 if (!std::isfinite(percent))
                 {
                     return;
@@ -144,6 +132,34 @@ namespace picker
                 }
             }
 
+            bool isBroadcastAllowed(uint8_t _cmd, const uint8_t* _data)
+            {
+                switch (_cmd)
+                {
+                    case kCmdGetCurrent:
+                    case kCmdGetVelocity:
+                    case kCmdGetPosition:
+                    case kCmdGetOffset:
+                    case kCmdStatus:
+                    case kCmdGrip:
+                    case kCmdRelease:
+                    case kCmdSetPosition:
+                    case kCmdSetPositionTime:
+                    case kCmdSetPositionLimited:
+                        return true;
+
+                    case kCmdEnable:
+                    {
+                        uint32_t requested = 0;
+                        memcpy(&requested, _data, sizeof(requested));
+                        return requested == 0u;
+                    }
+
+                    default:
+                        return false;
+                }
+            }
+
             void dispatch(uint8_t _cmd, uint8_t* _data, uint8_t _length)
             {
                 (void)_length;
@@ -152,7 +168,10 @@ namespace picker
                 switch (_cmd)
                 {
                     case kCmdEnable:
-                        if (decodeFloat(_data) == 1.0f)
+                    {
+                        uint32_t requested = 0;
+                        memcpy(&requested, _data, sizeof(requested));
+                        if (requested == 1u)
                         {
                             picker::gripper::start();
                         }
@@ -160,6 +179,10 @@ namespace picker
                         {
                             picker::gripper::stop();
                         }
+                        break;
+                    }
+                    case kCmdCalibrate:
+                        picker::gripper::calibrate();
                         break;
                     case kCmdSetCurrent:
                         picker::gripper::setParameter("force", fabsf(decodeFloat(_data)));
@@ -329,14 +352,23 @@ namespace picker
                 {
                     continue;
                 }
-                const uint32_t expected = static_cast<uint32_t>(nodeId) << 7;
-                if ((message.identifier & 0x780) != expected)
+                const uint32_t addressed = message.identifier & 0x780;
+                const bool isBroadcast = addressed == 0u;
+                if (addressed != (static_cast<uint32_t>(nodeId) << 7) && !isBroadcast)
                 {
                     continue;
                 }
+
                 const uint8_t command = static_cast<uint8_t>(message.identifier & 0x7F);
                 uint8_t data[8] = {};
                 memcpy(data, message.data, sizeof(data));
+
+                if (isBroadcast && !isBroadcastAllowed(command, data))
+                {
+                    ++rejectedBroadcastCount;
+                    continue;
+                }
+
                 armed = true;
                 lastRxMs = nowMs();
                 dispatch(command, data, message.data_length_code);
@@ -398,6 +430,7 @@ namespace picker
             result.rxCount = rxCount;
             result.txCount = txCount;
             result.errorCount = errorCount;
+            result.rejectedBroadcastCount = rejectedBroadcastCount;
             result.nodeId = nodeId;
             return result;
         }
@@ -408,13 +441,15 @@ namespace picker
             {
                 return 0;
             }
-            const int written = snprintf(_buffer, _size, "can run=%d busoff=%d node=%u rx=%u tx=%u err=%u",
+            const int written = snprintf(_buffer, _size,
+                                         "can run=%d busoff=%d node=%u rx=%u tx=%u err=%u rej=%u",
                                          running ? 1 : 0,
                                          busOff ? 1 : 0,
                                          static_cast<unsigned>(nodeId),
                                          static_cast<unsigned>(rxCount),
                                          static_cast<unsigned>(txCount),
-                                         static_cast<unsigned>(errorCount));
+                                         static_cast<unsigned>(errorCount),
+                                         static_cast<unsigned>(rejectedBroadcastCount));
             if (written < 0)
             {
                 return 0;

@@ -14,6 +14,7 @@ namespace picker
             uint32_t rxCount;
             uint32_t txCount;
             uint32_t errorCount;
+            uint32_t rejectedBroadcastCount;
             uint8_t nodeId;
         };
 
