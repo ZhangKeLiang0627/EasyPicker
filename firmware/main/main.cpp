@@ -81,6 +81,7 @@ namespace
     constexpr float kCurrentLimit = 1.0f;
     constexpr float kDebugStepCurrentCapA = 0.40f;
     constexpr float kDebugStepVelocityCapRadS = 3.0f;
+    constexpr float kDebugStepMaxDeg = 90.0f;
     // 2808 spec sheet: 4.5 ohm phase resistance, 3.4 mH line inductance.
     //
     // The current loop is deliberately slower than the library's bandwidth
@@ -256,6 +257,16 @@ namespace
         {
             if (!loopPaused)
             {
+                // The configured cap is the hard ceiling. The gripper state machine,
+                // the debug commands and #PARAM all write motor.current_limit, so the
+                // loop re-checks it every cycle: a stale high value survives at most
+                // one period instead of until the next applyLimits().
+                const float capA = picker::gripper::config().maxCurrentA;
+                if (motor.current_limit > capA)
+                {
+                    motor.updateCurrentLimit(capA);
+                }
+
                 motor.loopFOC();
                 motor.move(static_cast<float>(targetValue));
                 focLoopCount = focLoopCount + 1;
@@ -351,6 +362,14 @@ namespace
                 motorEnabled = value != 0.0f;
                 if (motorEnabled)
                 {
+                    // Re-enabling must never jump: the stale target may be a whole
+                    // travel away, and a wound-up velocity integrator turns that into
+                    // a full-torque lunge on the first cycle.
+                    if (motor.controller == MotionControlType::angle)
+                    {
+                        targetValue = motor.shaft_angle;
+                    }
+                    motor.PID_velocity.reset();
                     motor.enable();
                 }
                 else
@@ -378,10 +397,14 @@ namespace
                 motor.updateVelocityLimit(kDebugStepVelocityCapRadS);
                 motorEnabled = true;
                 motor.enable();
-                const float delta = value * 0.0174532925f;
+                const float stepDeg = clampF(value, -kDebugStepMaxDeg, kDebugStepMaxDeg);
+                const float delta = stepDeg * 0.0174532925f;
                 targetValue = motor.shaft_angle + delta;
-                printf("angle target=%.3f rad (delta %.1f deg, limit %.2fA, gripper suspended)\n",
-                       static_cast<float>(targetValue), value, limitA);
+                printf("angle target=%.3f rad (delta %.1f deg%s, limit %.2fA, gripper suspended)\n",
+                       static_cast<float>(targetValue),
+                       stepDeg,
+                       stepDeg != value ? " clamped" : "",
+                       limitA);
                 break;
             }
             case 'n':
@@ -1141,7 +1164,10 @@ namespace
 
     void pickerApplyLimits(float _currentLimitA, float _velocityLimitRadS)
     {
-        motor.updateCurrentLimit(_currentLimitA);
+        // Single choke point for every stage limit: home 0.70A and the idle
+        // break-free 1.0A are constants, so a maxcur lowered below them must clamp
+        // here instead of relying on the FOC loop to catch it one period later.
+        motor.updateCurrentLimit(fminf(_currentLimitA, picker::gripper::config().maxCurrentA));
         motor.updateVelocityLimit(_velocityLimitRadS);
     }
 

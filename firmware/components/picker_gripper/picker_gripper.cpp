@@ -168,6 +168,7 @@ namespace picker
 
             IdleGuard idleGuard = IdleGuard::quiet;
             float idleTargetDeg = NAN;
+            float idleDriftRefDeg = NAN;
             uint32_t idleGuardMs = 0;
             uint32_t idleSampleMs = 0;
             float idleSampleDeg = 0.0f;
@@ -399,6 +400,7 @@ namespace picker
                 }
                 const float angle = motorDeg();
                 idleTargetDeg = std::isfinite(angle) ? angle : NAN;
+                idleDriftRefDeg = idleTargetDeg;
                 idleGuard = IdleGuard::quiet;
                 idleStallWindows = 0;
                 idleFailCount = 0;
@@ -463,6 +465,7 @@ namespace picker
                 applyIdleLimits(kIdleHoldCurrentA, kIdleHoldVelocityRadS);
                 const float angle = motorDeg();
                 idleTargetDeg = std::isfinite(angle) ? angle : NAN;
+                idleDriftRefDeg = idleTargetDeg;
                 retargetIdle();
                 idleGuard = IdleGuard::quiet;
                 idleGuardMs = 0;
@@ -483,6 +486,12 @@ namespace picker
                 applyIdleLimits(atEnd ? kIdleEndHoldCurrentA : kIdleHoldCurrentA,
                                 atEnd ? kIdleRecoverVelocityRadS : kIdleHoldVelocityRadS);
                 idleTargetDeg = target;
+                // Contact stops a couple of degrees short of the calibrated end and
+                // the loop can never close that gap, so the drift guard has to compare
+                // against where the mechanism actually seats. Otherwise every idle
+                // cycle reads the shortfall as slip, pulls at break-free current and
+                // the hold turns into a 1A/0.08A limit cycle.
+                idleDriftRefDeg = atEnd ? (std::isfinite(motorDeg()) ? motorDeg() : target) : target;
                 retargetIdle();
                 idleGuard = IdleGuard::quiet;
                 idleGuardMs = 0;
@@ -889,9 +898,11 @@ namespace picker
                     return;
                 }
 
+                const float driftRef = std::isfinite(idleDriftRefDeg) ? idleDriftRefDeg : idleTargetDeg;
+
                 if (idleParked)
                 {
-                    if (fabsf(angle - idleTargetDeg) > kIdleWakeErrorDeg)
+                    if (fabsf(angle - driftRef) > kIdleWakeErrorDeg)
                     {
                         if (idleWakeSinceMs == 0)
                         {
@@ -918,7 +929,7 @@ namespace picker
                     return;
                 }
 
-                const float error = fabsf(angle - idleTargetDeg);
+                const float error = fabsf(angle - driftRef);
 
                 if (error <= kIdleSettleDeg)
                 {
@@ -977,6 +988,7 @@ namespace picker
             object = ObjectStatus::atTarget;
             fault = FaultCode::none;
             idleTargetDeg = NAN;
+            idleDriftRefDeg = NAN;
             idleGuard = IdleGuard::quiet;
             idleParked = false;
             idleParkPending = false;
@@ -1065,6 +1077,15 @@ namespace picker
         void suspend()
         {
             suspended = true;
+            // Freeze in a clean state: a half-finished job left behind would keep
+            // isBusy() true and reject every later command once the layer resumes.
+            stopJob();
+            clearHolding();
+            idleParkPending = false;
+            if (state != State::fault && state != State::disabled)
+            {
+                state = State::idle;
+            }
         }
 
         void resume()
@@ -1437,6 +1458,10 @@ namespace picker
             {
                 return false;
             }
+            // Every business command re-claims the layer from the debug layer, so a
+            // forgotten resume() can never leave the state machine un-driven while a
+            // job is armed.
+            suspended = false;
             if (state == State::disabled)
             {
                 start();
