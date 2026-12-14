@@ -209,6 +209,13 @@ namespace picker
                         break;
                     }
                     case kCmdCalibrate:
+                        // Same order as !CAL: without an electrical zero the homing
+                        // sweep cannot commutate, so commissioning from a cold bus
+                        // has to rebuild the zero first.
+                        if (!picker::gripper::isFocReady())
+                        {
+                            picker::gripper::runFocCalibration();
+                        }
                         picker::gripper::calibrate();
                         break;
                     case kCmdSetCurrent:

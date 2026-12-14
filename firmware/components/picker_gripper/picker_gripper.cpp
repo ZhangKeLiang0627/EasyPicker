@@ -74,6 +74,11 @@ namespace picker
             constexpr float kDerateFloorRatio = 0.35f;
             constexpr float kOvertemperatureC = 85.0f;
 
+            constexpr float kBusUndervoltageVolts = 17.0f;
+            constexpr float kBusRecoverVolts = 19.5f;
+            constexpr uint32_t kReadinessPeriodMs = 100;
+            constexpr uint8_t kBlockConfirmTicks = 2;
+
             constexpr float kMaxTravelVelocityRadS = 9.0f;
             constexpr uint32_t kMoveTimeoutMarginMs = 1500;
 
@@ -159,6 +164,12 @@ namespace picker
             uint8_t invalidAngleSamples = 0;
 
             bool holding = false;
+            bool alignmentReady = false;
+            bool undervoltageLatched = false;
+            bool blockInterruptedRun = false;
+            uint32_t lastReadinessMs = 0;
+            uint8_t blockConfirmTicks = 0;
+            BlockReason block = BlockReason::none;
             float holdAngleDeg = 0.0f;
             float holdCurrentA = 0.0f;
             float holdForceA = 0.0f;
@@ -342,7 +353,6 @@ namespace picker
                 cfg.pinionRadiusMm = 4.0f;
                 cfg.openPolarity = -1;
                 cfg.nodeId = 7;
-                cfg.brightnessPercent = 80;
             }
 
             void refreshCalibrated()
@@ -1002,8 +1012,20 @@ namespace picker
             reply = _sink;
         }
 
+        void refreshReadiness();
+        bool startInternal(bool _allowCommissioning);
+        bool isBusy();
+
         void update()
         {
+            // While the debug or commissioning layer owns the bridge, readiness
+            // re-evaluation has to stand down as well: a verdict of "blocked" cuts
+            // the bridge, which is exactly what must not happen in the middle of a
+            // running initFOC().
+            if (!suspended)
+            {
+                refreshReadiness();
+            }
             if (suspended || state == State::disabled)
             {
                 return;
@@ -1098,8 +1120,161 @@ namespace picker
             return suspended;
         }
 
-        void start()
+        BlockReason evaluateReadiness(bool _allowCommissioning)
         {
+            if (!std::isfinite(motorDeg()))
+            {
+                return BlockReason::encoder;
+            }
+
+            const float bus = hookValue(board.busVolts, NAN);
+            if (std::isfinite(bus))
+            {
+                if (bus < kBusUndervoltageVolts)
+                {
+                    undervoltageLatched = true;
+                    return BlockReason::noSupply;
+                }
+                if (bus > kBusRecoverVolts)
+                {
+                    undervoltageLatched = false;
+                }
+                else if (undervoltageLatched)
+                {
+                    return BlockReason::noSupply;
+                }
+            }
+            else if (!alignmentReady)
+            {
+                return BlockReason::noSupply;
+            }
+
+            if (board.driverFault != nullptr && board.driverFault())
+            {
+                return BlockReason::driverFault;
+            }
+            const float temperature = hookValue(board.boardTemperatureC, NAN);
+            if (std::isfinite(temperature) && temperature >= kOvertemperatureC)
+            {
+                return BlockReason::overtemperature;
+            }
+
+            if (!_allowCommissioning)
+            {
+                // Two independent facts the bridge must not be closed without:
+                // the electrical zero (from initFOC, lost on every reset) and the
+                // travel span (from homing, kept in NVS). Without the zero there is
+                // no usable commutation angle, without the span there is nowhere to
+                // go - energising either way just makes the shaft jump.
+                if (!alignmentReady)
+                {
+                    return BlockReason::notCalibrated;
+                }
+                // Homing itself runs while the span is still unknown, so the span
+                // gate has to stand down for the duration of the job.
+                if (!calibrated && !isBusy())
+                {
+                    return BlockReason::notCalibrated;
+                }
+            }
+            return BlockReason::none;
+        }
+
+        void engageBlock(BlockReason _reason)
+        {
+            // Remember whether this cut a live unit or simply confirmed a unit that was
+            // already parked. Recovery only makes sense for the first case: re-enabling
+            // a unit that was never running would undo an operator's STOP.
+            blockInterruptedRun = state != State::disabled && state != State::fault;
+            stopJob();
+            clearHolding();
+            suspended = false;
+            idleParked = false;
+            idleParkPending = false;
+            idleParkBlocked = false;
+            if (board.disableMotor != nullptr)
+            {
+                board.disableMotor();
+            }
+            block = _reason;
+            state = State::disabled;
+            object = ObjectStatus::atTarget;
+        }
+
+        void refreshReadiness()
+        {
+            const uint32_t now = nowMs();
+            if (lastReadinessMs != 0 && (now - lastReadinessMs) < kReadinessPeriodMs)
+            {
+                return;
+            }
+            lastReadinessMs = now;
+
+            if (state == State::fault)
+            {
+                return;
+            }
+
+            const BlockReason reason = evaluateReadiness(false);
+            if (reason == BlockReason::none)
+            {
+                blockConfirmTicks = 0;
+                if (block != BlockReason::none)
+                {
+                    block = BlockReason::none;
+                    // Coming back from a cut that this layer caused. Without this the
+                    // gripper sits in standby white after the bus returns, still with
+                    // the bridge open, so the ring says "powered but idle by choice"
+                    // when nothing chose anything - it has to be re-commanded by hand.
+                    if (blockInterruptedRun)
+                    {
+                        blockInterruptedRun = false;
+                        startInternal(false);
+                    }
+                }
+                return;
+            }
+            if (reason == block)
+            {
+                blockConfirmTicks = 0;
+                return;
+            }
+            if (blockConfirmTicks < kBlockConfirmTicks)
+            {
+                ++blockConfirmTicks;
+                return;
+            }
+            blockConfirmTicks = 0;
+            engageBlock(reason);
+        }
+
+        bool startInternal(bool _allowCommissioning)
+        {
+            if (state == State::fault)
+            {
+                block = BlockReason::none;
+                return false;
+            }
+            const BlockReason reason = evaluateReadiness(_allowCommissioning);
+            if (reason != BlockReason::none)
+            {
+                stopJob();
+                clearHolding();
+                suspended = false;
+                idleParked = false;
+                idleParkPending = false;
+                idleParkBlocked = false;
+                if (board.disableMotor != nullptr)
+                {
+                    board.disableMotor();
+                }
+                block = reason;
+                state = State::disabled;
+                object = ObjectStatus::atTarget;
+                return false;
+            }
+
+            block = BlockReason::none;
             suspended = false;
             fault = FaultCode::none;
             object = ObjectStatus::atTarget;
@@ -1111,11 +1286,32 @@ namespace picker
             }
             applyIdleHold();
             state = State::idle;
+            return true;
+        }
+
+        bool start()
+        {
+            return startInternal(false);
+        }
+
+        void setAlignmentReady(bool _ready)
+        {
+            alignmentReady = _ready;
+            if (_ready && block == BlockReason::noSupply)
+            {
+                block = BlockReason::none;
+            }
+        }
+
+        BlockReason blockReason()
+        {
+            return block;
         }
 
         void stop()
         {
             suspended = false;
+            block = BlockReason::none;
             stopJob();
             clearHolding();
             holdCurrentAngle();
@@ -1134,6 +1330,11 @@ namespace picker
         bool isCalibrated()
         {
             return calibrated;
+        }
+
+        bool isFocReady()
+        {
+            return alignmentReady;
         }
 
         float forceNewton(float _ampere)
@@ -1157,6 +1358,9 @@ namespace picker
             result.state = state;
             result.object = object;
             result.calibrated = calibrated;
+            result.block = block;
+            result.ready = alignmentReady && block == BlockReason::none &&
+                           state != State::disabled && state != State::fault;
             result.openingPercent = openingFromAngle(motorDeg());
             result.currentA = motorCurrentA();
             result.temperatureC = hookValue(board.boardTemperatureC, NAN);
@@ -1199,7 +1403,7 @@ namespace picker
                                          "cal=%d open=%.1f closed=%.1f force=%.3f maxcur=%.2f "
                                          "stall=%.3f "
                                          "speed=%.0f hold=%.2f polar=%d backlash=%.1f kt=%.3f "
-                                         "radius=%.1f node=%u led=%u",
+                                         "radius=%.1f node=%u",
                                          calibrated ? 1 : 0,
                                          static_cast<double>(cfg.openAngleDeg),
                                          static_cast<double>(cfg.closedAngleDeg),
@@ -1212,8 +1416,7 @@ namespace picker
                                          static_cast<double>(cfg.backlashDeg),
                                          static_cast<double>(cfg.torqueNmPerA),
                                          static_cast<double>(cfg.pinionRadiusMm),
-                                         static_cast<unsigned>(cfg.nodeId),
-                                         static_cast<unsigned>(cfg.brightnessPercent));
+                                         static_cast<unsigned>(cfg.nodeId));
             if (written < 0)
             {
                 return 0;
@@ -1395,11 +1598,6 @@ namespace picker
                 cfg.nodeId = static_cast<uint8_t>(_value);
                 applied = static_cast<float>(cfg.nodeId);
             }
-            else if (strcmp(_key, "led") == 0)
-            {
-                cfg.brightnessPercent = static_cast<uint8_t>(clampf(_value, 0.0f, 100.0f));
-                applied = static_cast<float>(cfg.brightnessPercent);
-            }
             else if (strcmp(_key, "stall") == 0 || strcmp(_key, "stallcur") == 0)
             {
                 cfg.stallCurrentA = clampf(_value, 0.02f, cfg.maxCurrentA);
@@ -1452,7 +1650,7 @@ namespace picker
             return readVelocityRadS();
         }
 
-        bool ensureEnabled()
+        bool ensureEnabled(bool _allowCommissioning)
         {
             if (state == State::fault)
             {
@@ -1464,7 +1662,10 @@ namespace picker
             suspended = false;
             if (state == State::disabled)
             {
-                start();
+                if (!startInternal(_allowCommissioning))
+                {
+                    return false;
+                }
             }
             if (idleParked || idleParkPending)
             {
@@ -1479,11 +1680,17 @@ namespace picker
 
         MotionResult calibrate()
         {
-            if (!ensureEnabled())
+            if (state == State::fault)
             {
                 return MotionResult::rejected;
             }
             if (isBusy())
+            {
+                return MotionResult::rejected;
+            }
+            // Homing is the one command allowed to close the bridge while the travel
+            // span is still unknown - it is the command that produces the span.
+            if (!ensureEnabled(true))
             {
                 return MotionResult::rejected;
             }
@@ -1498,13 +1705,50 @@ namespace picker
             return MotionResult::accepted;
         }
 
+        MotionResult runFocCalibration()
+        {
+            if (state == State::fault)
+            {
+                return MotionResult::rejected;
+            }
+            if (isBusy())
+            {
+                return MotionResult::rejected;
+            }
+            if (board.runFocCalibration == nullptr)
+            {
+                return MotionResult::rejected;
+            }
+            const BlockReason hardware = evaluateReadiness(true);
+            if (hardware != BlockReason::none)
+            {
+                block = hardware;
+                return MotionResult::rejected;
+            }
+
+            // Hand the bridge over completely: initFOC() drives the d axis itself to
+            // find the zero, and an outer loop still calling move() on top of that
+            // fights it for the same current. The hook drops the bridge itself so the
+            // no-op path (zero already valid) does not leave the grip limp.
+            suspended = true;
+            const bool ok = board.runFocCalibration();
+            suspended = false;
+
+            alignmentReady = ok;
+            // startInternal re-closes the bridge and rebuilds the idle hold when the
+            // zero is back and the travel span is known; otherwise it parks the unit
+            // at notCalibrated with the bridge open, which is the only safe end state.
+            startInternal(false);
+            return ok ? MotionResult::accepted : MotionResult::rejected;
+        }
+
         MotionResult moveTo(float _openingPercent, float _forceA, float _speedPercent)
         {
             if (!calibrated)
             {
                 return MotionResult::notCalibrated;
             }
-            if (!ensureEnabled())
+            if (!ensureEnabled(false))
             {
                 return MotionResult::rejected;
             }
@@ -1532,7 +1776,7 @@ namespace picker
             {
                 return MotionResult::notCalibrated;
             }
-            if (!ensureEnabled())
+            if (!ensureEnabled(false))
             {
                 return MotionResult::rejected;
             }
@@ -1556,7 +1800,7 @@ namespace picker
             {
                 return MotionResult::notCalibrated;
             }
-            if (!ensureEnabled())
+            if (!ensureEnabled(false))
             {
                 return MotionResult::rejected;
             }

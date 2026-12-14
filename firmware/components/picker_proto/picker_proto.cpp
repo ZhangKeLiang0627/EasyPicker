@@ -33,6 +33,8 @@ namespace picker
                 }
             }
 
+            void respondRejected();
+
             size_t readKeyword(const char* _line, char* _keyword, size_t _size)
             {
                 size_t written = 0;
@@ -76,12 +78,84 @@ namespace picker
                 return count;
             }
 
+            void runCommissioning()
+            {
+                if (gripper::status().state == gripper::State::fault)
+                {
+                    respond("error fault, send !START to clear");
+                    return;
+                }
+                if (gripper::isBusy())
+                {
+                    respond("error busy");
+                    return;
+                }
+                if (!gripper::isFocReady())
+                {
+                    // The electrical zero is not persisted: a boot on the Type-C link
+                    // alone leaves it unset, and every later boot inherits that until
+                    // the sweep is rerun. Fold the two steps into one command so the
+                    // operator never has to know which half is missing.
+                    respond("foc: sweeping electrical zero, keep the ring clear");
+                    const gripper::MotionResult foc = gripper::runFocCalibration();
+                    if (foc != gripper::MotionResult::accepted)
+                    {
+                        respond("error foc failed, need bus >= 17 V");
+                        return;
+                    }
+                }
+                const gripper::MotionResult result = gripper::calibrate();
+                if (result == gripper::MotionResult::accepted)
+                {
+                    respond("ok calibrating travel");
+                    return;
+                }
+                respondRejected();
+            }
+
             void handleControl(const char* _keyword)
             {
                 if (strcmp(_keyword, "START") == 0)
                 {
-                    gripper::start();
-                    respond("Started ok");
+                    if (gripper::start())
+                    {
+                        respond("Started ok");
+                    }
+                    else if (gripper::blockReason() == gripper::BlockReason::notCalibrated)
+                    {
+                        respond("error not calibrated, send !CAL");
+                    }
+                    else
+                    {
+                        char line[kReplyMax];
+                        snprintf(line,
+                                 sizeof(line),
+                                 "error not ready %u",
+                                 static_cast<unsigned>(gripper::blockReason()));
+                        respond(line);
+                    }
+                    return;
+                }
+                if (strcmp(_keyword, "CAL") == 0 || strcmp(_keyword, "CALIBRATE") == 0 ||
+                    strcmp(_keyword, "HOME") == 0)
+                {
+                    runCommissioning();
+                    return;
+                }
+                if (strcmp(_keyword, "FOC") == 0)
+                {
+                    if (gripper::isBusy())
+                    {
+                        respond("error busy");
+                        return;
+                    }
+                    const gripper::MotionResult result = gripper::runFocCalibration();
+                    if (result == gripper::MotionResult::accepted)
+                    {
+                        respond("ok electrical zero set");
+                        return;
+                    }
+                    respond("error foc failed, need bus >= 17 V");
                     return;
                 }
                 if (strcmp(_keyword, "STOP") == 0)
@@ -156,7 +230,11 @@ namespace picker
                     return;
                 }
                 float applied = 0.0f;
-                if (!gripper::setParameter(key, values[0], &applied))
+                const bool isLedKey = strcmp(key, "led") == 0 || strcmp(key, "ledma") == 0 ||
+                                      strcmp(key, "ledoff") == 0 || strcmp(key, "ledrev") == 0;
+                const bool accepted = isLedKey ? led::applyParameter(key, values[0], &applied)
+                                               : gripper::setParameter(key, values[0], &applied);
+                if (!accepted)
                 {
                     respond("error unknown param");
                     return;
@@ -261,11 +339,11 @@ namespace picker
                 }
                 if (strcmp(_keyword, "LED") == 0)
                 {
-                    float rgb[3] = {};
-                    const int count = readFloats(_args, rgb, 3);
+                    float rgb[4] = {};
+                    const int count = readFloats(_args, rgb, 4);
                     if (count == 1 && rgb[0] <= 0.0f)
                     {
-                        led::setMode(led::Mode::idle);
+                        led::setAuto();
                         respond("ok led auto");
                         return;
                     }
@@ -280,10 +358,28 @@ namespace picker
                         return;
                     }
 
+                    const int index = (count >= 4) ? static_cast<int>(rgb[3]) : -1;
                     led::setManual(static_cast<uint8_t>(rgb[0]),
                                    static_cast<uint8_t>(rgb[1]),
-                                   static_cast<uint8_t>(rgb[2]));
-                    respond("ok led manual");
+                                   static_cast<uint8_t>(rgb[2]),
+                                   index);
+                    char line[kReplyMax];
+                    if (index < 0)
+                    {
+                        snprintf(line, sizeof(line), "ok led manual %u %u %u",
+                                 static_cast<unsigned>(rgb[0]),
+                                 static_cast<unsigned>(rgb[1]),
+                                 static_cast<unsigned>(rgb[2]));
+                    }
+                    else
+                    {
+                        snprintf(line, sizeof(line), "ok led manual %u %u %u at %d",
+                                 static_cast<unsigned>(rgb[0]),
+                                 static_cast<unsigned>(rgb[1]),
+                                 static_cast<unsigned>(rgb[2]),
+                                 index);
+                    }
+                    respond(line);
                     return;
                 }
                 if (strcmp(_keyword, "GETPOS") == 0 || strcmp(_keyword, "POS") == 0)
@@ -326,15 +422,8 @@ namespace picker
                 }
                 if (strcmp(_keyword, "HOME") == 0)
                 {
-                    const gripper::MotionResult result = gripper::calibrate();
-                    if (result == gripper::MotionResult::accepted)
-                    {
-                        respond("ok homing");
-                    }
-                    else
-                    {
-                        respondRejected();
-                    }
+                    // Kept so existing tooling that sends #HOME still calibrates.
+                    runCommissioning();
                     return;
                 }
                 if (strcmp(_keyword, "GRIP") == 0)

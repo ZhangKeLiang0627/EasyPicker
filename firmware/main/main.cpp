@@ -54,6 +54,7 @@ namespace
     constexpr gpio_num_t kPinCanTx = GPIO_NUM_6;
     constexpr gpio_num_t kPinCanRx = GPIO_NUM_7;
     constexpr int kPinNtcAdc = 10;
+    constexpr int kPinVbusAdc = 8;
 
     constexpr int kPolePairs = 7;
     constexpr float kSupplyVoltage = 24.0f;
@@ -1191,12 +1192,92 @@ namespace
         return picker::power::temperatureC();
     }
 
+    float pickerBusVolts()
+    {
+        return picker::power::busVolts();
+    }
+
+    bool pickerRunFocCalibration()
+    {
+        // initFOC() dumps current into the d axis at the calibration rail to find the
+        // zero, so the supply has to be the real one: on a 5 V Type-C only link the
+        // sweep cannot overcome cogging and the result is a garbage zero angle that
+        // would be worse than not having one at all.
+        const float bus = picker::power::busVolts();
+        if (!(bus >= 17.0f))
+        {
+            ESP_LOGW(kTag, "foc calibration refused: bus=%.1f V", static_cast<double>(bus));
+            return false;
+        }
+
+        if (motor.motor_status == FOCMotorStatus::motor_ready)
+        {
+            // Re-running initFOC() on a motor that already has its zero re-enters the
+            // phase-current alignment with pins and gains that the first pass already
+            // swapped, and the consistency checks in CurrentSense::alignBLDCDriver()
+            // then disagree with themselves and return 0 - which is what "rerun -> 0"
+            // with an untouched zero_electric_angle was. There is nothing to rebuild
+            // here anyway: the zero only changes if the encoder is remounted, and a
+            // power cycle always re-runs initFOC from scratch.
+            ESP_LOGI(kTag,
+                     "foc zero already valid: %.4f rad, dir=%d, nothing to rebuild",
+                     motor.zero_electric_angle,
+                     static_cast<int>(motor.sensor_direction));
+            return true;
+        }
+
+        loopPaused = true;
+        vTaskDelay(pdMS_TO_TICKS(20));
+        pickerDisableMotor();
+
+        // The state machine still reads "idle" for the whole sweep, so the ring would
+        // keep breathing green while the shaft is actually being driven. Claim the
+        // strip for the duration instead.
+        picker::led::setManual(0, 180, 230);
+
+        const float restoreRail = driver.voltage_limit;
+        driver.voltage_limit = kCalibrationRail;
+        const int result = motor.initFOC();
+        driver.voltage_limit = restoreRail;
+
+        motor.updateCurrentLimit(picker::gripper::config().maxCurrentA);
+        pickerDisableMotor();
+        loopPaused = false;
+        picker::led::setAuto();
+
+        ESP_LOGI(kTag, "initFOC rerun -> %d, zero_elec=%.4f rad, dir=%d, status=%u",
+                 result,
+                 motor.zero_electric_angle,
+                 static_cast<int>(motor.sensor_direction),
+                 static_cast<unsigned>(motor.motor_status));
+        return result == 1;
+    }
+
+    picker::led::Reason ledReason(picker::gripper::BlockReason _reason)
+    {
+        switch (_reason)
+        {
+            case picker::gripper::BlockReason::noSupply:
+                return picker::led::Reason::noSupply;
+            case picker::gripper::BlockReason::driverFault:
+                return picker::led::Reason::driverFault;
+            case picker::gripper::BlockReason::overtemperature:
+                return picker::led::Reason::overtemperature;
+            case picker::gripper::BlockReason::encoder:
+                return picker::led::Reason::encoder;
+            case picker::gripper::BlockReason::notCalibrated:
+                return picker::led::Reason::notCalibrated;
+            case picker::gripper::BlockReason::none:
+            default:
+                return picker::led::Reason::none;
+        }
+    }
+
     void pickerTask(void*)
     {
         picker::gripper::State lastState = picker::gripper::State::disabled;
         picker::gripper::ObjectStatus lastObject = picker::gripper::ObjectStatus::atTarget;
         picker::gripper::FaultCode lastFault = picker::gripper::FaultCode::none;
-        uint8_t lastBrightness = 0;
 
         while (true)
         {
@@ -1226,36 +1307,44 @@ namespace
                 lastFault = live.fault;
                 picker::can::sendStatusEvent();
             }
-            if (lastBrightness != picker::gripper::config().brightnessPercent)
-            {
-                lastBrightness = picker::gripper::config().brightnessPercent;
-                picker::led::setBrightness(lastBrightness);
-            }
             if (!picker::led::isManual())
             {
-                switch (live.state)
+                if (live.block == picker::gripper::BlockReason::notCalibrated)
                 {
-                    case picker::gripper::State::disabled:
-                        picker::led::setMode(picker::led::Mode::off);
-                        break;
-                    case picker::gripper::State::idle:
-                        picker::led::setMode(picker::led::Mode::idle);
-                        break;
-                    case picker::gripper::State::closing:
-                    case picker::gripper::State::opening:
-                        picker::led::setMode(picker::led::Mode::moving);
-                        break;
-                    case picker::gripper::State::contact:
-                    case picker::gripper::State::holding:
-                        picker::led::setMode(picker::led::Mode::holding);
-                        break;
-                    case picker::gripper::State::fault:
-                        picker::led::setMode(picker::led::Mode::fault);
-                        break;
+                    // Not a failure: the unit has simply never been commissioned, and
+                    // the only thing it can do is answer the calibration command. That
+                    // reads as its own mode instead of a fault blink code.
+                    picker::led::setMode(picker::led::Mode::setup);
+                }
+                else if (live.block != picker::gripper::BlockReason::none)
+                {
+                    picker::led::setMode(picker::led::Mode::blocked, ledReason(live.block));
+                }
+                else
+                {
+                    switch (live.state)
+                    {
+                        case picker::gripper::State::disabled:
+                            picker::led::setMode(picker::led::Mode::standby);
+                            break;
+                        case picker::gripper::State::idle:
+                            picker::led::setMode(picker::led::Mode::idle);
+                            break;
+                        case picker::gripper::State::closing:
+                        case picker::gripper::State::opening:
+                            picker::led::setMode(picker::led::Mode::moving);
+                            break;
+                        case picker::gripper::State::contact:
+                        case picker::gripper::State::holding:
+                            picker::led::setMode(picker::led::Mode::holding);
+                            break;
+                        case picker::gripper::State::fault:
+                            picker::led::setMode(picker::led::Mode::fault);
+                            break;
+                    }
                 }
             }
             picker::led::setProgress(live.openingPercent);
-            picker::led::update();
 
             vTaskDelay(pdMS_TO_TICKS(10));
         }
@@ -1360,6 +1449,16 @@ extern "C" void app_main(void)
         ESP_LOGW(kTag, "nvs init failed: %s, gripper config will not persist", esp_err_to_name(nvsResult));
     }
 
+    // The indicator comes up before anything that takes time. initFOC() blocks for
+    // several seconds and no other task exists yet, so a strip initialised after it
+    // leaves the whole start-up sequence invisible - which is exactly what the
+    // operator reads as "the machine did nothing".
+    if (!picker::led::begin(static_cast<int>(kPinLedData), kLedCount))
+    {
+        ESP_LOGW(kTag, "led strip unavailable");
+    }
+    picker::led::setMode(picker::led::Mode::boot);
+
     if (encoder.begin() != ESP_OK)
     {
         ESP_LOGE(kTag, "encoder init failed");
@@ -1445,11 +1544,21 @@ extern "C" void app_main(void)
     // init() calls updateVelocityLimit(), which copies velocity_limit into
     // P_angle.limit, so the angle limit has to be applied afterwards.
     motor.P_angle.limit = kAngleVelocityLimit;
+    picker::led::setMode(picker::led::Mode::align);
     const int alignResult = motor.initFOC();
     ESP_LOGI(kTag, "initFOC -> %d, zero_elec=%.4f rad, dir=%d",
              alignResult,
              motor.zero_electric_angle,
              static_cast<int>(motor.sensor_direction));
+    if (alignResult == 1 && currentSense.initialized)
+    {
+        // Which ADC pin sits on which driver phase is a wiring fact established once.
+        // Letting a later initFOC() re-derive it on already-swapped pins and gains is
+        // what made a re-zero attempt return 0; this freezes the verdict.
+        currentSense.skip_align = true;
+    }
+
+    picker::led::setMode(picker::led::Mode::check);
 
     targetValue = 0.0f;
 
@@ -1463,9 +1572,12 @@ extern "C" void app_main(void)
         pickerMotorVelocityRadS,
         pickerMotorCurrentA,
         pickerBoardTemperatureC,
+        pickerBusVolts,
         pickerDriverFault,
+        pickerRunFocCalibration,
     };
     picker::gripper::begin(pickerHooks);
+    picker::gripper::setAlignmentReady(alignResult == 1);
     picker::proto::begin(pickerReply);
 
     // initFOC() leaves the bridge enabled with target 0 in velocity mode. The rack
@@ -1480,16 +1592,11 @@ extern "C" void app_main(void)
     picker::gripper::config().nodeId = nodeId;
     ESP_LOGI(kTag, "dip=%u node id=%u", static_cast<unsigned>(dipValue), static_cast<unsigned>(nodeId));
 
-    picker::led::setBrightness(picker::gripper::config().brightnessPercent);
-    if (!picker::led::begin(static_cast<int>(kPinLedData), kLedCount))
-    {
-        ESP_LOGW(kTag, "led strip unavailable");
-    }
     if (!picker::imu::begin(kPinI2cSda, kPinI2cScl))
     {
         ESP_LOGW(kTag, "imu unavailable");
     }
-    if (!picker::power::begin(kPinNtcAdc))
+    if (!picker::power::begin(kPinNtcAdc, kPinVbusAdc))
     {
         ESP_LOGW(kTag, "ntc pin unusable");
     }
@@ -1498,6 +1605,31 @@ extern "C" void app_main(void)
     {
         ESP_LOGW(kTag, "can unavailable: tx=%d rx=%d node=%u",
                  static_cast<int>(kPinCanTx), static_cast<int>(kPinCanRx), static_cast<unsigned>(nodeId));
+    }
+
+    // The self-check segment owns 3 x 180 ms on the ring; hold until it has played so
+    // the verdict (idle or blocked) never truncates it halfway.
+    vTaskDelay(pdMS_TO_TICKS(700));
+    if (picker::gripper::start())
+    {
+        picker::led::setMode(picker::led::Mode::idle);
+        ESP_LOGI(kTag, "start-up self-check passed, gripper idle");
+    }
+    else
+    {
+        const picker::gripper::BlockReason reason = picker::gripper::blockReason();
+        if (reason == picker::gripper::BlockReason::notCalibrated)
+        {
+            picker::led::setMode(picker::led::Mode::setup);
+            ESP_LOGW(kTag, "not commissioned: foc=%d cal=%d, send !CAL",
+                     picker::gripper::isFocReady() ? 1 : 0,
+                     picker::gripper::isCalibrated() ? 1 : 0);
+        }
+        else
+        {
+            picker::led::setMode(picker::led::Mode::blocked, ledReason(reason));
+            ESP_LOGW(kTag, "start-up self-check blocked: reason=%u", static_cast<unsigned>(reason));
+        }
     }
 
     xTaskCreatePinnedToCore(focTask, "foc", 8192, nullptr, 20, &focTaskHandle, 1);

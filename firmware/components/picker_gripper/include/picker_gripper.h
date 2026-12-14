@@ -60,7 +60,9 @@ namespace picker
             float (*motorVelocityRadS)();
             float (*motorCurrentA)();
             float (*boardTemperatureC)();
+            float (*busVolts)();
             bool (*driverFault)();
+            bool (*runFocCalibration)();
         };
 
         struct Config
@@ -78,7 +80,16 @@ namespace picker
             float pinionRadiusMm;
             int8_t openPolarity;
             uint8_t nodeId;
-            uint8_t brightnessPercent;
+        };
+
+        enum class BlockReason : uint8_t
+        {
+            none = 0,
+            noSupply = 1,
+            driverFault = 2,
+            overtemperature = 3,
+            encoder = 4,
+            notCalibrated = 5,
         };
 
         struct Status
@@ -86,6 +97,8 @@ namespace picker
             State state;
             ObjectStatus object;
             bool calibrated;
+            bool ready;
+            BlockReason block;
             float openingPercent;
             float currentA;
             float temperatureC;
@@ -98,11 +111,14 @@ namespace picker
         void suspend();
         void resume();
         bool isSuspended();
-        void start();
+        bool start();
         void stop();
+        void setAlignmentReady(bool _ready);
+        BlockReason blockReason();
         void reportFault(FaultCode _code);
 
         bool isCalibrated();
+        bool isFocReady();
         bool isBusy();
         Status status();
         size_t formatStatus(const Status& _status, char* _buffer, size_t _size);
@@ -123,6 +139,7 @@ namespace picker
         float motorVelocityRadS();
 
         MotionResult calibrate();
+        MotionResult runFocCalibration();
         MotionResult moveTo(float _openingPercent, float _forceA, float _speedPercent);
         MotionResult grip(float _forceA);
         MotionResult release();
