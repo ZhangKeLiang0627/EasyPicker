@@ -136,8 +136,7 @@ namespace picker
                     }
                     return;
                 }
-                if (strcmp(_keyword, "CAL") == 0 || strcmp(_keyword, "CALIBRATE") == 0 ||
-                    strcmp(_keyword, "HOME") == 0)
+                if (strcmp(_keyword, "CAL") == 0)
                 {
                     runCommissioning();
                     return;
@@ -418,12 +417,6 @@ namespace picker
                 {
                     gripper::resetConfig();
                     respond("Reset ok");
-                    return;
-                }
-                if (strcmp(_keyword, "HOME") == 0)
-                {
-                    // Kept so existing tooling that sends #HOME still calibrates.
-                    runCommissioning();
                     return;
                 }
                 if (strcmp(_keyword, "GRIP") == 0)
