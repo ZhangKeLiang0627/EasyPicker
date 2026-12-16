@@ -76,9 +76,14 @@ guaranteed on — and that wait is what sets the loop period.
 
 | Loop | Values |
 | --- | --- |
-| Current (iq/id) | P = 2.0, I = 100 |
-| Velocity | P = 0.25, I = 1.0, LPF Tf = 0.03 |
-| Position | P = 8, velocity limit 10 rad/s |
+| Current (iq/id) | P = 1.0, I = 50, LPF Tf = 1.5 ms |
+| Velocity | P = 0.12, I = 1.0, LPF Tf = 4 ms |
+| Position | P = 15, velocity limit 10 rad/s |
+
+These current values were re-tuned on the 24 V branch with the bare motor shaft (no gripper
+linkage fitted yet) using the `X` step recorder: 10 deg step, 0.4 A cap, 10 rad/s limit gives
+t50 50-65 ms, t90 120-250 ms, 2-7 % overshoot. Re-check and retune with `X` after assembling
+the gripper, since the linkage adds inertia and friction.
 
 The current gains are worth a note: the library's own bandwidth formula
 (`P = L·2π·BW`, `I = R·2π·BW`) is unstable on this motor even at 20 Hz, because the sampling

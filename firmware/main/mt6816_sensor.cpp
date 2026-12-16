@@ -4,6 +4,7 @@
 #include "esp_check.h"
 #include "esp_log.h"
 #include "esp_rom_sys.h"
+#include "esp_timer.h"
 
 namespace
 {
@@ -171,4 +172,69 @@ float MT6816Sensor::getSensorAngle()
     read_calls++;
 
     return static_cast<float>(last_raw) / static_cast<float>(kCpr) * kTwoPi;
+}
+
+void MT6816Sensor::update()
+{
+    Sensor::update();
+    const int64_t nowUs = esp_timer_get_time();
+    const float total = static_cast<float>(full_rotations) * kTwoPi + angle_prev;
+    vel_history[vel_head].us = nowUs;
+    vel_history[vel_head].angle = total;
+    vel_head = (vel_head + 1) % kVelHistory;
+    if (vel_count < kVelHistory)
+    {
+        ++vel_count;
+    }
+}
+
+float MT6816Sensor::getVelocity()
+{
+    if (vel_count < 3)
+    {
+        return vel_last;
+    }
+    const int newest = (vel_head + kVelHistory - 1) % kVelHistory;
+    const int64_t tNew = vel_history[newest].us;
+    const float angleRef = vel_history[newest].angle;
+    const float windowSec = static_cast<float>(vel_window_us) * 1e-6f;
+
+    // Least-squares slope over every sample inside the window. The endpoints
+    // span one LSB per step, so a two-point difference still carries most of
+    // the quantisation noise; the regression averages it out over 15-20
+    // samples at the 3.3 kHz FOC rate. Both axes are centred on the newest
+    // sample first: subtracting a multi-turn angle near zero avoids losing the
+    // small differences to float cancellation in n*sumTA - sumT*sumA.
+    float sumT = 0.0f;
+    float sumA = 0.0f;
+    float sumTT = 0.0f;
+    float sumTA = 0.0f;
+    int count = 0;
+    int index = newest;
+    for (int i = 0; i < vel_count; ++i)
+    {
+        const VelPoint& point = vel_history[index];
+        const float t = static_cast<float>(point.us - tNew) * 1e-6f;
+        if (-t > windowSec)
+        {
+            break;
+        }
+        const float a = point.angle - angleRef;
+        sumT += t;
+        sumA += a;
+        sumTT += t * t;
+        sumTA += t * a;
+        ++count;
+        index = (index + kVelHistory - 1) % kVelHistory;
+    }
+    if (count < 2)
+    {
+        return vel_last;
+    }
+    const float denom = static_cast<float>(count) * sumTT - sumT * sumT;
+    if (denom > 1e-12f)
+    {
+        vel_last = (static_cast<float>(count) * sumTA - sumT * sumA) / denom;
+    }
+    return vel_last;
 }

@@ -18,6 +18,15 @@ public:
 
     float getSensorAngle() override;
 
+    // Velocity is estimated over a sliding time window instead of the base
+    // class's single-sample difference. At 3.3 kHz a 14-bit encoder moves by
+    // about 1.1 rad/s per LSB, so the one-step difference is all quantisation
+    // noise and the velocity loop cannot use gain without exciting a
+    // 30-45 Hz limit cycle. A least-squares slope over ~6 ms keeps the noise
+    // down while costing only half the window in delay.
+    float getVelocity() override;
+    void update() override;
+
     bool magnetMissing() const { return magnet_missing; }
     uint32_t parityErrors() const { return parity_errors; }
     uint32_t readCalls() const { return read_calls; }
@@ -50,4 +59,16 @@ private:
     uint16_t last_valid_raw = 0;
     bool has_valid_raw = false;
     uint8_t jump_streak = 0;
+
+    static constexpr int kVelHistory = 48;
+    struct VelPoint
+    {
+        int64_t us;
+        float angle;
+    };
+    VelPoint vel_history[kVelHistory];
+    int vel_head = 0;
+    int vel_count = 0;
+    int64_t vel_window_us = 6000;
+    float vel_last = 0.0f;
 };

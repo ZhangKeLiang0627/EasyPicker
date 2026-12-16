@@ -93,17 +93,36 @@ namespace
     // Halving both terms drops the ripple below what the encoder can resolve
     // without giving up response a gripper needs.
     //
-    // Velocity filter: long enough to smooth the quantised-difference velocity
-    // noise, short enough not to lag the position loop. 0.12 s cost the 60 deg
-    // step enough phase margin to limit-cycle at ~15 Hz (~40 deg pk-pk); 0.05 s
-    // settles it with <0.5 % overshoot and ~0.1 deg residual, and holds still
-    // slightly tighter than before.
+    // Measured on the X position-step recorder on the BARE motor shaft (the
+    // gripper linkage was not fitted yet), 10 deg step, 0.4 A cap, 10 rad/s
+    // limit: t50 50-65 ms, t90 120-250 ms, overshoot 2-7 %, residual hold
+    // 0.1-1.4 deg peak-to-peak depending on shaft angle (the loose wire
+    // harness adds a position-dependent torque on the bare shaft). Refit and
+    // re-check with X once the gripper is assembled.
+    //
+    // Position gain 15: the old 5 made the step behave like a 200 ms RC
+    // (read as "springy" to the hand). Much above 20 oscillates at ~2 Hz on
+    // the bare shaft because the velocity loop below cannot match it.
+    //
+    // Velocity gain 0.12 with a 4 ms feedback filter: the window estimator
+    // (mt6816_sensor) already averages 6 ms, and the extra 1st-order lag plus
+    // the 47 Hz current loop uses up the phase margin quickly. p=0.4 with the
+    // older 50 ms filter limit-cycled at ~8 Hz (+-1.5 deg).
+    //
+    // Current loop: keep P=1 / I=50 (the derivation is above). Raising the
+    // integral toward the R/L-derived value is not possible on this low-side
+    // sampler - the current feedback has isolated 1-2 A glitches, and a
+    // faster integral turns each glitch into a torque kick. The current
+    // feedback filter is widened from the library default (1/(2*pi*300) =
+    // 0.53 ms) to 1.5 ms with the same goal, damping the glitch without
+    // giving up the 47 Hz loop.
     constexpr float kCurrentPidP = 1.0f;
     constexpr float kCurrentPidI = 50.0f;
-    constexpr float kVelocityPidP = 0.40f;
+    constexpr float kCurrentLpf = 0.0015f;
+    constexpr float kVelocityPidP = 0.12f;
     constexpr float kVelocityPidI = 1.0f;
-    constexpr float kVelocityLpf = 0.05f;
-    constexpr float kAnglePidP = 5.0f;
+    constexpr float kVelocityLpf = 0.004f;
+    constexpr float kAnglePidP = 15.0f;
     // 30 rad/s lets a 30 deg step overshoot by 1.3 deg; 10 rad/s brings it to
     // 0.2 deg while keeping the step time reasonable.
     constexpr float kAngleVelocityLimit = 10.0f;
@@ -214,6 +233,59 @@ namespace
     volatile bool traceActive = false;
     uint8_t traceDecimator = 0;
 
+    // Position-step response recorder (the X command).
+    //
+    // The legacy T/A trace is 1 s and encodes the absolute angle, which is too
+    // short and too coarse to judge a PID step response. This buffer records
+    // relative to the angle at the step so full resolution fits in int16:
+    // 0.01 deg, 1 mrad/s, 1 mA, plus a per-sample timestamp in ms.
+    constexpr uint16_t kStepMax = 2048;
+    struct StepSample
+    {
+        int16_t timeMs;
+        int16_t angleCentiDeg;
+        int16_t velocityMilli;
+        int16_t currentMilli;
+        int16_t targetCentiDeg;
+    };
+    StepSample stepBuf[kStepMax];
+    volatile uint16_t stepCount = 0;
+    volatile bool stepActive = false;
+    uint8_t stepDecimator = 0;
+    uint8_t stepDecim = 2;
+    float stepStartDeg = 0.0f;
+    float stepTargetDeg = 0.0f;
+    int64_t stepStartUs = 0;
+
+    void captureStepSample()
+    {
+        if (stepCount >= kStepMax)
+        {
+            stepActive = false;
+            return;
+        }
+        if (++stepDecimator < stepDecim)
+        {
+            return;
+        }
+        stepDecimator = 0;
+        const uint16_t slot = stepCount;
+        const int64_t nowUs = esp_timer_get_time();
+        const float relDeg = motor.shaft_angle * 57.29578f - stepStartDeg;
+        const float tgtDeg = stepTargetDeg - stepStartDeg;
+        StepSample& sample = stepBuf[slot];
+        sample.timeMs = static_cast<int16_t>((nowUs - stepStartUs) / 1000);
+        sample.angleCentiDeg = static_cast<int16_t>(clampF(relDeg * 100.0f, -32000.0f, 32000.0f));
+        sample.velocityMilli = static_cast<int16_t>(clampF(motor.shaft_velocity * 1000.0f, -32000.0f, 32000.0f));
+        sample.currentMilli = static_cast<int16_t>(clampF(motor.current.q * 1000.0f, -32000.0f, 32000.0f));
+        sample.targetCentiDeg = static_cast<int16_t>(clampF(tgtDeg * 100.0f, -32000.0f, 32000.0f));
+        stepCount = static_cast<uint16_t>(slot + 1);
+        if (stepCount >= kStepMax)
+        {
+            stepActive = false;
+        }
+    }
+
     void captureWaveFrame()
     {
         // Called from the FOC loop, so it must never block. Only stores.
@@ -302,6 +374,11 @@ namespace
                             traceActive = false;
                         }
                     }
+                }
+
+                if (stepActive)
+                {
+                    captureStepSample();
                 }
             }
 
@@ -408,6 +485,146 @@ namespace
                        limitA);
                 break;
             }
+            case 'X':
+            {
+                // One-shot position step with a full-length recording: sets the
+                // target, records the loop for up to 2048 samples and dumps the
+                // whole trace, so a PID change can be judged from the numbers
+                // instead of from the feel of the mechanism.
+                //   X<deltaDeg> [capA] [velRadS] [decim]
+                float deltaDeg = value;
+                float capA = kDebugStepCurrentCapA;
+                float velRate = kDebugStepVelocityCapRadS;
+                float decimF = 2.0f;
+                sscanf(line, "X%f %f %f %f", &deltaDeg, &capA, &velRate, &decimF);
+                deltaDeg = clampF(deltaDeg, -kDebugStepMaxDeg, kDebugStepMaxDeg);
+                const float cfgCap = picker::gripper::config().maxCurrentA;
+                capA = clampF(fminf(capA, cfgCap), 0.05f, cfgCap);
+                velRate = clampF(velRate, 0.2f, 8.0f);
+                int decim = static_cast<int>(decimF + 0.5f);
+                decim = (decim < 1) ? 1 : ((decim > 8) ? 8 : decim);
+
+                if (!picker::gripper::isFocReady() || !picker::gripper::isCalibrated())
+                {
+                    printf("xstep: refused, zero or travel not calibrated\n");
+                    break;
+                }
+                if (picker::gripper::isBusy())
+                {
+                    printf("xstep: refused, busy\n");
+                    break;
+                }
+                const float bus = picker::power::busVolts();
+                if (!(bus >= 17.0f))
+                {
+                    printf("xstep: refused, bus=%.1fV < 17V\n", static_cast<double>(bus));
+                    break;
+                }
+
+                picker::gripper::suspend();
+                applyMode(MotionControlType::angle);
+                motor.updateCurrentLimit(capA);
+                motor.updateVelocityLimit(velRate);
+                motor.PID_velocity.reset();
+                motor.PID_current_q.reset();
+                motor.PID_current_d.reset();
+                motorEnabled = true;
+                motor.enable();
+                targetValue = motor.shaft_angle;
+                vTaskDelay(pdMS_TO_TICKS(350));
+
+                stepStartDeg = motor.shaft_angle * 57.29578f;
+                stepTargetDeg = stepStartDeg + deltaDeg;
+                stepStartUs = esp_timer_get_time();
+                stepDecim = static_cast<uint8_t>(decim);
+                stepDecimator = 0;
+                stepCount = 0;
+                stepActive = true;
+                targetValue = stepTargetDeg * 0.0174532925f;
+
+                const int64_t deadlineUs = stepStartUs + 6000000LL;
+                while (stepActive && esp_timer_get_time() < deadlineUs)
+                {
+                    vTaskDelay(pdMS_TO_TICKS(10));
+                }
+                stepActive = false;
+
+                // Park the bridge again; the next !START re-owns the gripper.
+                motorEnabled = false;
+                motor.disable();
+                motor.updateCurrentLimit(cfgCap);
+                motor.updateVelocityLimit(30.0f);
+
+                const uint16_t n = stepCount;
+                const float totalMs = n > 1 ? static_cast<float>(stepBuf[n - 1].timeMs) : 0.0f;
+                float ssDeg = 0.0f;
+                const uint16_t tailStart = (n > 40u) ? static_cast<uint16_t>(n - (n / 10u)) : n;
+                for (uint16_t i = tailStart; i < n; ++i)
+                {
+                    ssDeg += stepBuf[i].angleCentiDeg / 100.0f;
+                }
+                if (n > tailStart)
+                {
+                    ssDeg /= static_cast<float>(n - tailStart);
+                }
+                const float mag = fabsf(deltaDeg);
+                const float sgn = (deltaDeg >= 0.0f) ? 1.0f : -1.0f;
+                float peak = 0.0f;
+                float t10 = -1.0f;
+                float t50 = -1.0f;
+                float t90 = -1.0f;
+                for (uint16_t i = 0; i < n; ++i)
+                {
+                    const float a = sgn * stepBuf[i].angleCentiDeg / 100.0f;
+                    const float t = static_cast<float>(stepBuf[i].timeMs);
+                    if (a > peak)
+                    {
+                        peak = a;
+                    }
+                    if (mag > 0.0f)
+                    {
+                        if (t10 < 0.0f && a >= 0.10f * mag) t10 = t;
+                        if (t50 < 0.0f && a >= 0.50f * mag) t50 = t;
+                        if (t90 < 0.0f && a >= 0.90f * mag) t90 = t;
+                    }
+                }
+                const float overPct = (fabsf(ssDeg) > 0.02f) ? (peak - fabsf(ssDeg)) / fabsf(ssDeg) * 100.0f : 0.0f;
+                const float band = fmaxf(0.02f * mag, 0.05f);
+                float settleMs = totalMs;
+                for (uint16_t i = n; i > 0; --i)
+                {
+                    if (fabsf(stepBuf[i - 1].angleCentiDeg / 100.0f - ssDeg) > band)
+                    {
+                        settleMs = (i < n) ? static_cast<float>(stepBuf[i].timeMs) : totalMs;
+                        break;
+                    }
+                }
+
+                printf("xstep begin: n=%u total=%.0fms decim=%d delta=%.2fdeg cap=%.2fA vel=%.2frad/s\n",
+                       static_cast<unsigned>(n), totalMs, decim, deltaDeg, capA, velRate);
+                printf("xstep cols: t_ms angle_cdeg vel_mrads iq_ma target_cdeg\n");
+                for (uint16_t i = 0; i < n; ++i)
+                {
+                    printf("%d %d %d %d %d\n",
+                           stepBuf[i].timeMs,
+                           stepBuf[i].angleCentiDeg,
+                           stepBuf[i].velocityMilli,
+                           stepBuf[i].currentMilli,
+                           stepBuf[i].targetCentiDeg);
+                }
+                printf("xstep end\n");
+                printf("xstep: ss=%.2fdeg err=%+.2fdeg overshoot=%+.1f%% t10=%.0f t50=%.0f t90=%.0f settle2=%.0fms (motor off, gripper suspended; !START to resume)\n",
+                       ssDeg, ssDeg - deltaDeg, overPct, t10, t50, t90, settleMs);
+                break;
+            }
+            case 'd':
+                motor.P_angle.D = value;
+                printf("angle D=%.4f\n", value);
+                break;
+            case 'f':
+                motor.PID_velocity.D = value;
+                printf("vel D=%.4f\n", value);
+                break;
             case 'n':
                 applyMode(MotionControlType::torque);
                 targetValue = value;
@@ -1130,7 +1347,7 @@ namespace
                 break;
             }
             case 'h':
-                printf("e v t x j n p i k s | M=mode T=trace A=dump C=cursense r F g L W P S D U m b O h\n");
+                printf("e v t x X j n p i k d f s | M=mode T=trace A=dump C=cursense r F g L W P S D U m b O h\n");
                 break;
             default:
                 break;
@@ -1518,6 +1735,8 @@ extern "C" void app_main(void)
     motor.PID_current_q.I = kCurrentPidI;
     motor.PID_current_d.P = kCurrentPidP;
     motor.PID_current_d.I = kCurrentPidI;
+    motor.LPF_current_q.Tf = kCurrentLpf;
+    motor.LPF_current_d.Tf = kCurrentLpf;
     motor.velocity_limit = 30.0f;
     motor.PID_velocity.P = kVelocityPidP;
     motor.PID_velocity.I = kVelocityPidI;
