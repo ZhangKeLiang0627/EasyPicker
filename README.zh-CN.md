@@ -14,6 +14,16 @@
 
 ---
 
+## 结构图
+
+<p align="center">
+<img src="images/easypicker-3d-structure.png" alt="EasyPicker 三维结构图" width="720" />
+</p>
+
+<p align="center">
+EasyPicker 三维结构：单轴 BLDC 驱动齿条-齿轮双指夹爪。
+</p>
+
 ## 这是什么
 
 ESP32-S3 上单轴 BLDC 的固件，基于 ESP-IDF 5.4.1 与官方

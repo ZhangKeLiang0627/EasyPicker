@@ -14,6 +14,16 @@ A single-axis BLDC picker controller on ESP32-S3: 14-bit magnetic encoder, integ
 
 ---
 
+## Showcase
+
+<p align="center">
+<img src="images/easypicker-3d-structure.png" alt="EasyPicker 3D structure" width="720" />
+</p>
+
+<p align="center">
+EasyPicker 3D structure: a single BLDC axis driving the rack-and-pinion two-jaw gripper.
+</p>
+
 ## What this is
 
 Firmware for a single BLDC axis on an ESP32-S3, built on ESP-IDF 5.4.1 with the official
