@@ -1210,38 +1210,24 @@ namespace
             return false;
         }
 
-        if (motor.motor_status == FOCMotorStatus::motor_ready)
-        {
-            // Re-running initFOC() on a motor that already has its zero re-enters the
-            // phase-current alignment with pins and gains that the first pass already
-            // swapped, and the consistency checks in CurrentSense::alignBLDCDriver()
-            // then disagree with themselves and return 0 - which is what "rerun -> 0"
-            // with an untouched zero_electric_angle was. There is nothing to rebuild
-            // here anyway: the zero only changes if the encoder is remounted, and a
-            // power cycle always re-runs initFOC from scratch.
-            ESP_LOGI(kTag,
-                     "foc zero already valid: %.4f rad, dir=%d, nothing to rebuild",
-                     motor.zero_electric_angle,
-                     static_cast<int>(motor.sensor_direction));
-            return true;
-        }
-
         loopPaused = true;
         vTaskDelay(pdMS_TO_TICKS(20));
         pickerDisableMotor();
 
-        // The state machine still reads "idle" for the whole sweep, so the ring would
-        // keep breathing green while the shaft is actually being driven. Claim the
-        // strip for the duration instead.
         picker::led::setManual(0, 180, 230);
 
         const float restoreRail = driver.voltage_limit;
         driver.voltage_limit = kCalibrationRail;
+        motor.zero_electric_angle = NOT_SET;
         const int result = motor.initFOC();
         driver.voltage_limit = restoreRail;
 
         motor.updateCurrentLimit(picker::gripper::config().maxCurrentA);
         pickerDisableMotor();
+        if (result == 1 && currentSense.initialized)
+        {
+            currentSense.skip_align = true;
+        }
         loopPaused = false;
         picker::led::setAuto();
 
