@@ -526,36 +526,60 @@ namespace picker
             gripper::setReplySink(_sink);
         }
 
-        bool handleLine(const char* _line)
+        bool parse(link::Source _source, const char* _line, link::Command& _command)
         {
-            if (_line == nullptr)
+            if (_line == nullptr || _line[0] == '\0')
+            {
+                return false;
+            }
+            const size_t length = strlen(_line);
+            if (length >= sizeof(_command.line))
             {
                 return false;
             }
 
-            const char kind = _line[0];
-            if (kind != '!' && kind != '#' && kind != '>')
+            link::Command parsed = {};
+            parsed.source = _source;
+            const char symbol = _line[0];
+            if (symbol == '!' || symbol == '#' || symbol == '>')
             {
-                return false;
+                parsed.symbol = symbol;
+                parsed.kind = (symbol == '!') ? link::Kind::control
+                                             : ((symbol == '#') ? link::Kind::query : link::Kind::motion);
+                if (symbol != '>')
+                {
+                    readKeyword(_line, parsed.keyword, sizeof(parsed.keyword));
+                }
             }
-
-            char keyword[kKeywordMax];
-            const size_t consumed = readKeyword(_line, keyword, sizeof(keyword));
-            const char* args = _line + consumed;
-
-            switch (kind)
+            else
             {
-                case '!':
-                    handleControl(keyword);
+                parsed.kind = link::Kind::debug;
+            }
+            memcpy(parsed.line, _line, length + 1);
+            _command = parsed;
+            return true;
+        }
+
+        void execute(const link::Command& _command)
+        {
+            switch (_command.kind)
+            {
+                case link::Kind::control:
+                    handleControl(_command.keyword);
                     break;
-                case '#':
-                    handleQuery(keyword, args);
+                case link::Kind::query:
+                {
+                    char keyword[kKeywordMax];
+                    const size_t consumed = readKeyword(_command.line, keyword, sizeof(keyword));
+                    handleQuery(keyword, _command.line + consumed);
+                    break;
+                }
+                case link::Kind::motion:
+                    handleMotion(_command.line + 1);
                     break;
                 default:
-                    handleMotion(_line + 1);
                     break;
             }
-            return true;
         }
     }
 }

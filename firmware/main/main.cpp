@@ -27,6 +27,7 @@
 #include "picker_can.h"
 #include "picker_power.h"
 #include "picker_ble.h"
+#include "picker_link.h"
 
 namespace
 {
@@ -1899,12 +1900,24 @@ namespace
         return gpio_get_level(kPinNFault) == 0;
     }
 
-    void pickerReply(const char* _line)
+    void pickerUartSink(const char* _line)
     {
         printf("%s\n", _line);
     }
 
-    void consoleTask(void*)
+    void pickerRespond(const char* _line)
+    {
+        picker::link::respond(_line);
+    }
+
+    void pickerDebugLine(const char* _line)
+    {
+        char line[64];
+        snprintf(line, sizeof(line), "%s", _line);
+        handleLine(line);
+    }
+
+    void uartTask(void*)
     {
         char line[64];
         size_t length = 0;
@@ -1932,9 +1945,13 @@ namespace
                     if (length > 0)
                     {
                         line[length] = '\0';
-                        if (!picker::proto::handleLine(line))
+                        picker::link::Command command;
+                        if (picker::proto::parse(picker::link::Source::uart, line, command))
                         {
-                            handleLine(line);
+                            if (!picker::link::submit(command))
+                            {
+                                picker::link::respond("error busy queue full");
+                            }
                         }
                         length = 0;
                     }
@@ -2109,7 +2126,12 @@ extern "C" void app_main(void)
     };
     picker::gripper::begin(pickerHooks);
     picker::gripper::setAlignmentReady(focRestored);
-    picker::proto::begin(pickerReply);
+    picker::link::registerChannel(picker::link::Source::uart, pickerUartSink);
+    if (!picker::link::begin(picker::proto::execute, pickerDebugLine))
+    {
+        ESP_LOGW(kTag, "command queue unavailable");
+    }
+    picker::proto::begin(pickerRespond);
 
     // initFOC() leaves the bridge enabled with target 0 in velocity mode. The rack
     // spring back-drives the pinion, the velocity integrator winds up to the current
@@ -2172,7 +2194,7 @@ extern "C" void app_main(void)
     }
 
     xTaskCreatePinnedToCore(focTask, "foc", 8192, nullptr, 20, &focTaskHandle, 1);
-    xTaskCreatePinnedToCore(consoleTask, "console", 4096, nullptr, 5, nullptr, 0);
+    xTaskCreatePinnedToCore(uartTask, "uart", 4096, nullptr, 5, nullptr, 0);
     xTaskCreatePinnedToCore(pickerTask, "picker", 3072, nullptr, 4, nullptr, 0);
 
     ESP_LOGI(kTag, "ready, type h for commands");
