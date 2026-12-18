@@ -26,15 +26,15 @@
 | BlockReason | 值 | 条件 | 灯语 |
 | --- | --- | --- | --- |
 | `none` | 0 | 就绪 | — |
-| `noSupply` | 1 | 母线电压 < 17.0 V（恢复到 > 19.5 V 才解除，带迟滞）；或无母线读数且电角度零点未就绪 | 红闪 1 下 |
+| `noSupply` | 1 | 母线电压 < 17.0 V（恢复到 > 19.5 V 才解除，带迟滞）；或无母线读数且尚未恢复电角度零点 | 红闪 1 下 |
 | `driverFault` | 2 | 驱动 nFAULT 拉低 | 红闪 3 下 |
 | `overtemperature` | 3 | 板温 ≥ 85 °C | 红闪 2 下 |
 | `encoder` | 4 | 编码器角度持续读不到有效值 | 红闪 4 下 |
 | `notCalibrated` | 5 | 缺电角度零点，或缺行程标定 | 品红 1.6 s 心跳（`setup`） |
 
 - 判定在运行期每 100 ms 复评，连续 2 个采样确认才动作；**阻塞会立即断桥**（`state=0 disabled`）。
-- 闭环使能前有两道独立的门：**电角度零点**（`initFOC` 结果，掉电不保存，每次启动重算）和**行程标定**（`open/closed/reference` 存在 NVS，20–350° 内有效）。
-- 缺任一门的统一结果就是 `notCalibrated`：桥断开，只接受标定类指令（`!CAL` / `!CALIBRATE` / `!HOME` / `!FOC` / `#HOME`）以及查询、`#PARAM`；使能和运动类指令会被拒绝。
+- 闭环使能前有两道独立的门：**电角度零点**（SimpleFOC `initFOC()` 的结果，含方向与电流采样极性/相序，连同零点存 NVS；上电读到有效记录直接恢复，不重算）和**行程标定**（`open/closed/reference` 存在 NVS，20–350° 内有效）。上电缺电角度零点或行程标定即停在 `notCalibrated`，需发 `!FOC` / `!CAL`。
+- 缺任一门的统一结果就是 `notCalibrated`：桥断开，只接受标定类指令（`!CAL` / `!CALIBRATE` / `!HOME` / `!FOC` / `#HOME`）以及查询、`#PARAM`；使能和运动类指令会被拒绝；成功执行 `!FOC` 或 `!CAL` 后桥保持断开，需 `!START` 才重新使能。
 - 若阻塞切断了正在运行的整机，条件解除后会自动回到 `idle`；若是已停泊状态，解除后留在 `disabled`（白灯低亮），需 `!START` 才恢复。
 - 故障码（`#STATUS` 最后一列）与阻塞不同：故障锁存后 `state=6 fault`。`0x08` 过温、`0x09` CAN 静默超时、`0x0C` 保持丢失/内部、`0x0D` 编码器、`0x0E` 过流。**清除方式：先 `!STOP` 回到 disabled，再 `!START`。**
 - ⚠️ 固件里的故障提示文案写的是 `send !START to clear`，这条不准确：故障态直接 `!START` 只会回 `error not ready 0`，必须先 `!STOP` 再 `!START`。
@@ -48,8 +48,8 @@
 | `!START` | 过就绪检查后使能，进入 `idle`，保持当前角度 | `Started ok`；未标定 `error not calibrated, send !CAL`；其他 `error not ready <BlockReason>` |
 | `!STOP` | 停掉当前任务、松开保持、断桥，`state=disabled`（不保存目标） | `Stopped ok` |
 | `!DISABLE` | 同 `!STOP` | `Disabled ok` |
-| `!CAL`（别名 `!CALIBRATE` / `!HOME`） | 一体化标定：无电角度零点时先扫零点（3–9 s，期间环为静态青蓝），再双向顶限位回零，成功后写 NVS | 先回 `ok calibrating travel`（缺零点时先回一行 `foc: sweeping electrical zero, keep the ring clear`）；完成后异步回 `Homed ok <span> <open> <closed>`；失败回 `error foc failed, need bus >= 17 V` / `error home travel <span>` / `error busy` / `error fault, send !START to clear` |
-| `!FOC` | 只重扫电角度零点，不动行程标定；零点已有效时直接返回成功（不重跑） | `ok electrical zero set`；失败 `error foc failed, need bus >= 17 V` / `error busy`（故障态被拒也会落入 `error foc failed` 这条兜底文案） |
+| `!CAL`（别名 `!CALIBRATE` / `!HOME`） | 一体化标定：电角度零点未就绪时先跑 `initFOC()`（约 1–2 s），再双向回零标定行程，成功后写 NVS；母线只需 ≥ 10 V（运动期仍按 17 V 判定） | 先回 `ok calibrating travel`（缺零点时先回一行 `foc: sweeping electrical zero, keep the ring clear`）；完成后异步回 `Homed ok <span> <open> <closed>`；失败回 `error foc failed: ...`（`bus x.x V < 10 V` / `fault, ...` / `current sense align` / `driver fault` / `overtemperature` / `encoder`）、`error home travel <span>` / `error home timeout` / `error home overcurrent` / `error busy` / `error fault, send !START to clear` |
+| `!FOC` | 只重跑 `initFOC()` 重测电角度零点，不动行程标定；**每次都实际重跑**，不管零点是否已有效；失败或启动前先擦除旧零点记录，成功后写入并保持桥断开（需 `!START`） | `ok electrical zero set`；失败 `error foc failed: ...`（见上，母线门槛同为 10 V）/ `error busy`（运动过程中）/ `error foc failed: fault, send !STOP then !START`（故障态） |
 
 运动类命令（`>`、`#GRIP`、`#RELEASE`）自身会尝试使能，不一定需要先 `!START`；但如果过不了就绪判定会被拒绝。
 
@@ -154,7 +154,7 @@
 | mode | 名称 | 颜色 | 表现 | 对应状态 |
 | --- | --- | --- | --- | --- |
 | 1 | boot | 暖白 | 逐盏点亮灌满整环（1.4 s，亮头 + 暗底），随后慢涨落（1 s 周期） | 上电初始化 |
-| 2 | align | 青蓝 | 5 盏拖尾流水灯，1.8 s/圈（前 320 ms 淡出暖白底光） | `initFOC` 电角度对齐 |
+| 2 | align | 青蓝 | 5 盏拖尾流水灯，1.8 s/圈（前 320 ms 淡出暖白底光） | 保留（当前未触发，`!FOC` 不再切灯语） |
 | 3 | check | 青绿 | 三段递进亮起，已通过段 55%，收尾 110 ms 封成绿 | 启动自检三项判定 |
 | 4 | idle | 绿 | 85% 常亮，每 4 s 一次 1 s 余弦呼吸（下探到 30% 再回 85%） | 就绪待机 |
 | 5 | moving | 蓝 | 弧长 = 开度%（底光近黑，弧内亮度递减），弧头提亮 | 正在闭合/张开 |
@@ -177,7 +177,7 @@
 - 标定后 `openAngleDeg = 0`，`closedAngleDeg = ±span`（默认 `polar=-1` 时 `closed = +span`，实测 span 约 210–226°）。`Homed ok <span> <open> <closed>` 三个数即 `closed - open`、`open`、`closed`。
 - 开度换算：0% = `closed` 端，100% = 张开端向内 1.5% 行程的软限位；两端 8% 内分别吸附到 0% / 100%。
 - 目标下发按增量换回原始帧（`raw + (目标 - 当前)`），不取“最近的 360° 等价角”，避免行程超过 180° 时朝反方向打一整圈。
-- 回零流程：目标 = 当前原始角 + 420°，压到堵转（回零限流 0.70 A，判定门槛为其 35% = 0.245 A 且连续 3 个 200 ms 窗口位移 ≤ 0.3°，或单阶段 10 s 超时），再反方向压 420° 到另一端；量得 span 在 20–350° 才接受，写 NVS 后回 `Homed ok ...`。重复回零的行程散布约 ±5°（齿条撞限位后还在蠕变），开口百分比同样带约 ±2% 误差。
+- 回零流程：先朝闭合方向推 420° 上限（回零限流 0.45 A、限速 0.8 rad/s），判接触条件为 `|iq| ≥ 0.30 A` 且速度 ≤ 0.25 rad/s 持续 100 ms（起步 300 ms 内不计），判到即记为闭合端并反向推 420° 到张开端，同样判定后记张开端；单阶段 10 s 超时或 `|iq| ≥ 0.60 A` 持续 200 ms 直接停机报错（`error home timeout` / `error home overcurrent`），不保存。量得 span 在 20–350° 才接受，写 NVS 后回 `Homed ok ...`。每次 200 ms 打印一行 `home seek: raw=.. iq=.. vel=..`。重复回零的行程散布约 ±0.3°（实测 5 轮 199.1–199.7°），开口百分比随之稳定。
 
 ---
 

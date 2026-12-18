@@ -47,6 +47,21 @@ namespace picker
             rejected,
         };
 
+        enum class FocResult : uint8_t
+        {
+            ok = 0,
+            busy,
+            fault,
+            noSupply,
+            encoder,
+            driverFault,
+            overtemperature,
+            currentSense,
+            notTracking,
+            storeFailed,
+            unsupported,
+        };
+
         typedef void (*ReplySink)(const char* _line);
 
         struct BoardHooks
@@ -62,7 +77,7 @@ namespace picker
             float (*boardTemperatureC)();
             float (*busVolts)();
             bool (*driverFault)();
-            bool (*runFocCalibration)();
+            FocResult (*runFocCalibration)();
         };
 
         struct Config
@@ -139,7 +154,7 @@ namespace picker
         float motorVelocityRadS();
 
         MotionResult calibrate();
-        MotionResult runFocCalibration();
+        FocResult runFocCalibration();
         MotionResult moveTo(float _openingPercent, float _forceA, float _speedPercent);
         MotionResult grip(float _forceA);
         MotionResult release();

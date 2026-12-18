@@ -78,6 +78,52 @@ namespace picker
                 return count;
             }
 
+            void respondFocFailure(gripper::FocResult _result)
+            {
+                char line[kReplyMax];
+                switch (_result)
+                {
+                    case gripper::FocResult::busy:
+                        respond("error busy");
+                        break;
+                    case gripper::FocResult::fault:
+                        respond("error foc failed: fault, send !STOP then !START");
+                        break;
+                    case gripper::FocResult::noSupply:
+                    {
+                        const float bus = picker::power::busVolts();
+                        snprintf(line,
+                                 sizeof(line),
+                                 "error foc failed: bus %.1f V < 10 V",
+                                 static_cast<double>(std::isfinite(bus) ? bus : 0.0f));
+                        respond(line);
+                        break;
+                    }
+                    case gripper::FocResult::encoder:
+                        respond("error foc failed: encoder");
+                        break;
+                    case gripper::FocResult::driverFault:
+                        respond("error foc failed: driver fault");
+                        break;
+                    case gripper::FocResult::overtemperature:
+                        respond("error foc failed: overtemperature");
+                        break;
+                    case gripper::FocResult::currentSense:
+                        respond("error foc failed: current sense align");
+                        break;
+                    case gripper::FocResult::notTracking:
+                        respond("error foc failed: zero sweep did not track");
+                        break;
+                    case gripper::FocResult::storeFailed:
+                        respond("error foc failed: zero record save");
+                        break;
+                    case gripper::FocResult::unsupported:
+                    default:
+                        respond("error foc failed");
+                        break;
+                }
+            }
+
             void runCommissioning()
             {
                 if (gripper::status().state == gripper::State::fault)
@@ -92,15 +138,11 @@ namespace picker
                 }
                 if (!gripper::isFocReady())
                 {
-                    // The electrical zero is not persisted: a boot on the Type-C link
-                    // alone leaves it unset, and every later boot inherits that until
-                    // the sweep is rerun. Fold the two steps into one command so the
-                    // operator never has to know which half is missing.
                     respond("foc: sweeping electrical zero, keep the ring clear");
-                    const gripper::MotionResult foc = gripper::runFocCalibration();
-                    if (foc != gripper::MotionResult::accepted)
+                    const gripper::FocResult foc = gripper::runFocCalibration();
+                    if (foc != gripper::FocResult::ok)
                     {
-                        respond("error foc failed, need bus >= 17 V");
+                        respondFocFailure(foc);
                         return;
                     }
                 }
@@ -143,18 +185,13 @@ namespace picker
                 }
                 if (strcmp(_keyword, "FOC") == 0)
                 {
-                    if (gripper::isBusy())
-                    {
-                        respond("error busy");
-                        return;
-                    }
-                    const gripper::MotionResult result = gripper::runFocCalibration();
-                    if (result == gripper::MotionResult::accepted)
+                    const gripper::FocResult result = gripper::runFocCalibration();
+                    if (result == gripper::FocResult::ok)
                     {
                         respond("ok electrical zero set");
                         return;
                     }
-                    respond("error foc failed, need bus >= 17 V");
+                    respondFocFailure(result);
                     return;
                 }
                 if (strcmp(_keyword, "STOP") == 0)

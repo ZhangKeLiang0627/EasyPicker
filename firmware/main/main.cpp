@@ -14,6 +14,7 @@
 #include "esp_adc/adc_oneshot.h"
 
 #include "esp_simplefoc.h"
+#include "nvs.h"
 #include "nvs_flash.h"
 
 #include "mt6816_sensor.h"
@@ -1414,46 +1415,358 @@ namespace
         return picker::power::busVolts();
     }
 
-    bool pickerRunFocCalibration()
+    bool pickerDriverFault();
+
+    constexpr const char* kFocRecordNamespace = "picker_foc";
+    constexpr const char* kFocRecordKey = "zero";
+    constexpr uint32_t kFocRecordMagic = 0x32434650u;
+    constexpr uint8_t kFocRecordVersion = 3;
+    constexpr uint8_t kFocCsSwapped = 0x01;
+    constexpr uint8_t kFocCsInvertA = 0x02;
+    constexpr uint8_t kFocCsInvertB = 0x04;
+    constexpr float kFocCalibrationMinBusVolts = 10.0f;
+    constexpr float kCurrentSenseProbeVolts = 3.0f;
+
+    struct FocRecord
     {
-        // initFOC() dumps current into the d axis at the calibration rail to find the
-        // zero, so the supply has to be the real one: on a 5 V Type-C only link the
-        // sweep cannot overcome cogging and the result is a garbage zero angle that
-        // would be worse than not having one at all.
+        uint32_t magic;
+        float zeroElectricAngle;
+        int8_t direction;
+        int8_t polePairs;
+        uint8_t csFlags;
+        uint8_t version;
+    };
+
+    bool currentSenseAligned = false;
+    uint8_t currentSenseFlags = 0;
+
+    bool focRecordValid(const FocRecord& _record)
+    {
+        const uint8_t knownFlags = kFocCsSwapped | kFocCsInvertA | kFocCsInvertB;
+        return _record.magic == kFocRecordMagic &&
+               _record.version == kFocRecordVersion &&
+               _record.polePairs == static_cast<int8_t>(kPolePairs) &&
+               std::isfinite(_record.zeroElectricAngle) &&
+               (_record.direction == static_cast<int8_t>(Direction::CW) ||
+                _record.direction == static_cast<int8_t>(Direction::CCW)) &&
+               (_record.csFlags & ~knownFlags) == 0;
+    }
+
+    bool loadFocRecord(FocRecord& _record)
+    {
+        nvs_handle_t handle = 0;
+        if (nvs_open(kFocRecordNamespace, NVS_READONLY, &handle) != ESP_OK)
+        {
+            return false;
+        }
+        FocRecord record = {};
+        size_t size = sizeof(record);
+        const esp_err_t err = nvs_get_blob(handle, kFocRecordKey, &record, &size);
+        nvs_close(handle);
+        if (err != ESP_OK || size != sizeof(record) || !focRecordValid(record))
+        {
+            return false;
+        }
+        _record = record;
+        return true;
+    }
+
+    bool saveFocRecord(float _zeroRad, Direction _direction, uint8_t _csFlags)
+    {
+        nvs_handle_t handle = 0;
+        if (nvs_open(kFocRecordNamespace, NVS_READWRITE, &handle) != ESP_OK)
+        {
+            return false;
+        }
+        FocRecord record = {};
+        record.magic = kFocRecordMagic;
+        record.zeroElectricAngle = _zeroRad;
+        record.direction = static_cast<int8_t>(_direction);
+        record.polePairs = static_cast<int8_t>(kPolePairs);
+        record.csFlags = _csFlags;
+        record.version = kFocRecordVersion;
+        const esp_err_t setErr = nvs_set_blob(handle, kFocRecordKey, &record, sizeof(record));
+        const esp_err_t commitErr = (setErr == ESP_OK) ? nvs_commit(handle) : setErr;
+        nvs_close(handle);
+        return commitErr == ESP_OK;
+    }
+
+    void eraseFocRecord()
+    {
+        nvs_handle_t handle = 0;
+        if (nvs_open(kFocRecordNamespace, NVS_READWRITE, &handle) != ESP_OK)
+        {
+            return;
+        }
+        nvs_erase_key(handle, kFocRecordKey);
+        nvs_commit(handle);
+        nvs_close(handle);
+    }
+
+    void applyCurrentSenseFlags(uint8_t _flags)
+    {
+        if (!currentSense.initialized)
+        {
+            return;
+        }
+        currentSense.skip_align = true;
+        if ((_flags & kFocCsSwapped) != 0)
+        {
+            const int pinA = currentSense.pinA;
+            currentSense.pinA = currentSense.pinB;
+            currentSense.pinB = pinA;
+            const float offsetA = currentSense.offset_ia;
+            currentSense.offset_ia = currentSense.offset_ib;
+            currentSense.offset_ib = offsetA;
+            const float gainA = currentSense.gain_a;
+            currentSense.gain_a = currentSense.gain_b;
+            currentSense.gain_b = gainA;
+        }
+        if ((_flags & kFocCsInvertA) != 0)
+        {
+            currentSense.gain_a = -currentSense.gain_a;
+        }
+        if ((_flags & kFocCsInvertB) != 0)
+        {
+            currentSense.gain_b = -currentSense.gain_b;
+        }
+    }
+
+    bool sampleDrivenCurrents(float _phaseAVolts,
+                              float _phaseBVolts,
+                              float _phaseCVolts,
+                              uint32_t _settleMs,
+                              float& _currentA,
+                              float& _currentB)
+    {
+        driver.setPwm(_phaseAVolts, _phaseBVolts, _phaseCVolts);
+        vTaskDelay(pdMS_TO_TICKS(_settleMs));
+        float sumA = 0.0f;
+        float sumB = 0.0f;
+        int count = 0;
+        for (int i = 0; i < 24; ++i)
+        {
+            const PhaseCurrent_s sample = currentSense.getPhaseCurrents();
+            if (!std::isfinite(sample.a) || !std::isfinite(sample.b))
+            {
+                driver.setPwm(0.0f, 0.0f, 0.0f);
+                return false;
+            }
+            sumA += sample.a;
+            sumB += sample.b;
+            ++count;
+            vTaskDelay(pdMS_TO_TICKS(2));
+        }
+        driver.setPwm(0.0f, 0.0f, 0.0f);
+        _currentA = sumA / static_cast<float>(count);
+        _currentB = sumB / static_cast<float>(count);
+        return true;
+    }
+
+    picker::gripper::FocResult ensureCurrentSenseAligned()
+    {
+        using picker::gripper::FocResult;
+        if (!currentSense.initialized)
+        {
+            currentSenseAligned = true;
+            currentSenseFlags = 0;
+            return FocResult::ok;
+        }
+        if (currentSenseAligned)
+        {
+            currentSense.skip_align = true;
+            return FocResult::ok;
+        }
+
+        const int savedPinA = currentSense.pinA;
+        const int savedPinB = currentSense.pinB;
+        const float savedGainA = currentSense.gain_a;
+        const float savedGainB = currentSense.gain_b;
+        const float savedOffsetA = currentSense.offset_ia;
+        const float savedOffsetB = currentSense.offset_ib;
+        auto restore = [&]()
+        {
+            currentSense.pinA = savedPinA;
+            currentSense.pinB = savedPinB;
+            currentSense.gain_a = savedGainA;
+            currentSense.gain_b = savedGainB;
+            currentSense.offset_ia = savedOffsetA;
+            currentSense.offset_ib = savedOffsetB;
+            currentSense.skip_align = false;
+        };
+
+        pickerEnableMotor();
+        vTaskDelay(pdMS_TO_TICKS(20));
+        float phaseACurrentA = 0.0f;
+        float phaseACurrentB = 0.0f;
+        bool ok = sampleDrivenCurrents(kCurrentSenseProbeVolts, 0.0f, 0.0f, 500,
+                                       phaseACurrentA, phaseACurrentB);
+        pickerDisableMotor();
+        const float absPhaseA = fabsf(phaseACurrentA);
+        const float absPhaseB = fabsf(phaseACurrentB);
+        const float peakPhaseA = fmaxf(absPhaseA, absPhaseB);
+        const float lowPhaseA = fminf(absPhaseA, absPhaseB);
+        if (!ok || !std::isfinite(peakPhaseA) || !std::isfinite(lowPhaseA) ||
+            peakPhaseA < 0.10f || peakPhaseA < 1.5f * lowPhaseA)
+        {
+            restore();
+            ESP_LOGW(kTag, "foc current sense phase A failed: a=%.3f b=%.3f",
+                     static_cast<double>(phaseACurrentA),
+                     static_cast<double>(phaseACurrentB));
+            return FocResult::currentSense;
+        }
+
+        const bool swapped = absPhaseB > absPhaseA;
+        const float drivenPhaseA = swapped ? phaseACurrentB : phaseACurrentA;
+        if (swapped)
+        {
+            currentSense.pinA = savedPinB;
+            currentSense.pinB = savedPinA;
+            currentSense.offset_ia = savedOffsetB;
+            currentSense.offset_ib = savedOffsetA;
+            currentSense.gain_a = savedGainB;
+            currentSense.gain_b = savedGainA;
+        }
+        const bool invertA = drivenPhaseA < 0.0f;
+        if (invertA)
+        {
+            currentSense.gain_a = -currentSense.gain_a;
+        }
+
+        pickerEnableMotor();
+        vTaskDelay(pdMS_TO_TICKS(20));
+        float phaseBCurrentA = 0.0f;
+        float phaseBCurrentB = 0.0f;
+        ok = sampleDrivenCurrents(0.0f, kCurrentSenseProbeVolts, 0.0f, 500,
+                                  phaseBCurrentA, phaseBCurrentB);
+        pickerDisableMotor();
+        const float absPhaseBDriven = fabsf(phaseBCurrentB);
+        const float absPhaseAOther = fabsf(phaseBCurrentA);
+        const float peakPhaseB = fmaxf(absPhaseBDriven, absPhaseAOther);
+        const float lowPhaseB = fminf(absPhaseBDriven, absPhaseAOther);
+        if (!ok || !std::isfinite(peakPhaseB) || !std::isfinite(lowPhaseB) ||
+            peakPhaseB < 0.10f || peakPhaseB < 1.5f * lowPhaseB ||
+            absPhaseBDriven < absPhaseAOther)
+        {
+            restore();
+            ESP_LOGW(kTag, "foc current sense phase B failed: a=%.3f b=%.3f",
+                     static_cast<double>(phaseBCurrentA),
+                     static_cast<double>(phaseBCurrentB));
+            return FocResult::currentSense;
+        }
+        const bool invertB = phaseBCurrentB < 0.0f;
+        if (invertB)
+        {
+            currentSense.gain_b = -currentSense.gain_b;
+        }
+
+        const uint8_t flags = static_cast<uint8_t>(
+            (swapped ? kFocCsSwapped : 0) |
+            (invertA ? kFocCsInvertA : 0) |
+            (invertB ? kFocCsInvertB : 0));
+        const bool pinsValid =
+            ((currentSense.pinA == static_cast<int>(kPinCurrentA) &&
+              currentSense.pinB == static_cast<int>(kPinCurrentB)) ||
+             (currentSense.pinA == static_cast<int>(kPinCurrentB) &&
+              currentSense.pinB == static_cast<int>(kPinCurrentA)));
+        const bool gainsValid =
+            std::isfinite(currentSense.gain_a) && std::isfinite(currentSense.gain_b) &&
+            fabsf(fabsf(currentSense.gain_a) - fabsf(savedGainA)) <= 1e-3f &&
+            fabsf(fabsf(currentSense.gain_b) - fabsf(savedGainB)) <= 1e-3f;
+        if (!pinsValid || !gainsValid)
+        {
+            restore();
+            ESP_LOGW(kTag, "foc current sense mapping invalid: pinA=%d pinB=%d gainA=%.4f gainB=%.4f",
+                     currentSense.pinA,
+                     currentSense.pinB,
+                     static_cast<double>(currentSense.gain_a),
+                     static_cast<double>(currentSense.gain_b));
+            return FocResult::currentSense;
+        }
+
+        currentSense.skip_align = true;
+        currentSenseAligned = true;
+        currentSenseFlags = flags;
+        ESP_LOGI(kTag,
+                 "foc current sense aligned: swap=%d invA=%d invB=%d flags=0x%02X pinA=%d pinB=%d "
+                 "gainA=%.4f gainB=%.4f driveA=%.3f,%.3f driveB=%.3f,%.3f",
+                 swapped ? 1 : 0,
+                 invertA ? 1 : 0,
+                 invertB ? 1 : 0,
+                 static_cast<unsigned>(flags),
+                 currentSense.pinA,
+                 currentSense.pinB,
+                 static_cast<double>(currentSense.gain_a),
+                 static_cast<double>(currentSense.gain_b),
+                 static_cast<double>(phaseACurrentA),
+                 static_cast<double>(phaseACurrentB),
+                 static_cast<double>(phaseBCurrentA),
+                 static_cast<double>(phaseBCurrentB));
+        return FocResult::ok;
+    }
+
+    picker::gripper::FocResult pickerRunFocCalibration()
+    {
+        using picker::gripper::FocResult;
         const float bus = picker::power::busVolts();
-        if (!(bus >= 17.0f))
+        if (!std::isfinite(bus) || bus < kFocCalibrationMinBusVolts)
         {
             ESP_LOGW(kTag, "foc calibration refused: bus=%.1f V", static_cast<double>(bus));
-            return false;
+            return FocResult::noSupply;
         }
 
         loopPaused = true;
         vTaskDelay(pdMS_TO_TICKS(20));
         pickerDisableMotor();
-
         picker::led::setManual(0, 180, 230);
 
-        const float restoreRail = driver.voltage_limit;
-        driver.voltage_limit = kCalibrationRail;
+        eraseFocRecord();
+        motor.motor_status = FOCMotorStatus::motor_calibrating;
         motor.zero_electric_angle = NOT_SET;
-        const int result = motor.initFOC();
-        driver.voltage_limit = restoreRail;
+        motor.sensor_direction = Direction::UNKNOWN;
 
-        motor.updateCurrentLimit(picker::gripper::config().maxCurrentA);
-        pickerDisableMotor();
-        if (result == 1 && currentSense.initialized)
+        FocResult result = ensureCurrentSenseAligned();
+        if (result == FocResult::ok)
         {
-            currentSense.skip_align = true;
+            pickerEnableMotor();
+            const int initResult = motor.initFOC();
+            pickerDisableMotor();
+            if (initResult != 1 ||
+                motor.zero_electric_angle == NOT_SET ||
+                motor.sensor_direction == Direction::UNKNOWN)
+            {
+                result = FocResult::notTracking;
+            }
+            else
+            {
+                encoder.update();
+                motor.shaft_angle = motor.shaftAngle();
+                motor.shaft_velocity = 0.0f;
+                if (!saveFocRecord(motor.zero_electric_angle,
+                                   motor.sensor_direction,
+                                   currentSenseFlags))
+                {
+                    result = FocResult::storeFailed;
+                }
+            }
         }
+
+        if (result != FocResult::ok)
+        {
+            eraseFocRecord();
+            motor.motor_status = FOCMotorStatus::motor_calib_failed;
+            motor.zero_electric_angle = NOT_SET;
+            motor.sensor_direction = Direction::UNKNOWN;
+        }
+
         loopPaused = false;
         picker::led::setAuto();
-
-        ESP_LOGI(kTag, "initFOC rerun -> %d, zero_elec=%.4f rad, dir=%d, status=%u",
-                 result,
-                 motor.zero_electric_angle,
+        ESP_LOGI(kTag, "foc calibrate result=%u zero=%.4f rad dir=%d bus=%.1f V",
+                 static_cast<unsigned>(result),
+                 static_cast<double>(motor.zero_electric_angle),
                  static_cast<int>(motor.sensor_direction),
-                 static_cast<unsigned>(motor.motor_status));
-        return result == 1;
+                 static_cast<double>(bus));
+        return result;
     }
 
     picker::led::Reason ledReason(picker::gripper::BlockReason _reason)
@@ -1749,19 +2062,31 @@ extern "C" void app_main(void)
     // init() calls updateVelocityLimit(), which copies velocity_limit into
     // P_angle.limit, so the angle limit has to be applied afterwards.
     motor.P_angle.limit = kAngleVelocityLimit;
-    picker::led::setMode(picker::led::Mode::align);
-    const int alignResult = motor.initFOC();
-    ESP_LOGI(kTag, "initFOC -> %d, zero_elec=%.4f rad, dir=%d",
-             alignResult,
-             motor.zero_electric_angle,
-             static_cast<int>(motor.sensor_direction));
-    if (alignResult == 1 && currentSense.initialized)
+    FocRecord storedFoc = {};
+    const bool focRestored = loadFocRecord(storedFoc);
+    if (focRestored)
     {
-        // Which ADC pin sits on which driver phase is a wiring fact established once.
-        // Letting a later initFOC() re-derive it on already-swapped pins and gains is
-        // what made a re-zero attempt return 0; this freezes the verdict.
-        currentSense.skip_align = true;
+        motor.sensor_direction = static_cast<Direction>(storedFoc.direction);
+        motor.zero_electric_angle = storedFoc.zeroElectricAngle;
+        motor.motor_status = FOCMotorStatus::motor_ready;
+        applyCurrentSenseFlags(storedFoc.csFlags);
+        currentSenseAligned = true;
+        currentSenseFlags = storedFoc.csFlags;
+        ESP_LOGI(kTag, "foc zero restored: zero=%.4f rad dir=%d cs=0x%02X",
+                 static_cast<double>(motor.zero_electric_angle),
+                 static_cast<int>(motor.sensor_direction),
+                 static_cast<unsigned>(storedFoc.csFlags));
     }
+    else
+    {
+        motor.sensor_direction = Direction::UNKNOWN;
+        motor.zero_electric_angle = NOT_SET;
+        motor.motor_status = FOCMotorStatus::motor_uncalibrated;
+        currentSenseAligned = false;
+        ESP_LOGW(kTag, "no foc zero stored, send !FOC to calibrate");
+    }
+    encoder.update();
+    motor.shaft_angle = motor.shaftAngle();
 
     picker::led::setMode(picker::led::Mode::check);
 
@@ -1782,7 +2107,7 @@ extern "C" void app_main(void)
         pickerRunFocCalibration,
     };
     picker::gripper::begin(pickerHooks);
-    picker::gripper::setAlignmentReady(alignResult == 1);
+    picker::gripper::setAlignmentReady(focRestored);
     picker::proto::begin(pickerReply);
 
     // initFOC() leaves the bridge enabled with target 0 in velocity mode. The rack
@@ -1805,6 +2130,9 @@ extern "C" void app_main(void)
     {
         ESP_LOGW(kTag, "ntc pin unusable");
     }
+    picker::power::poll();
+    vTaskDelay(pdMS_TO_TICKS(20));
+    picker::power::poll();
 
     if (!picker::can::begin(kPinCanTx, kPinCanRx, 1000000, nodeId))
     {
@@ -1826,7 +2154,7 @@ extern "C" void app_main(void)
         if (reason == picker::gripper::BlockReason::notCalibrated)
         {
             picker::led::setMode(picker::led::Mode::setup);
-            ESP_LOGW(kTag, "not commissioned: foc=%d cal=%d, send !CAL",
+            ESP_LOGW(kTag, "not commissioned: foc=%d cal=%d, send !FOC or !CAL",
                      picker::gripper::isFocReady() ? 1 : 0,
                      picker::gripper::isCalibrated() ? 1 : 0);
         }

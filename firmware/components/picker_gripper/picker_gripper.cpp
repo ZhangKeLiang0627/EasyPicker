@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstring>
 
+#include "esp_log.h"
 #include "esp_timer.h"
 #include "nvs.h"
 #include "nvs_flash.h"
@@ -76,6 +77,7 @@ namespace picker
 
             constexpr float kBusUndervoltageVolts = 17.0f;
             constexpr float kBusRecoverVolts = 19.5f;
+            constexpr float kFocCalibrationMinBusVolts = 10.0f;
             constexpr uint32_t kReadinessPeriodMs = 100;
             constexpr uint8_t kBlockConfirmTicks = 2;
 
@@ -85,14 +87,17 @@ namespace picker
             constexpr float kTravelCurrentA = 0.90f;
             constexpr float kApproachRatio = 0.12f;
 
-            constexpr float kHomeVelocityRadS = 2.0f;
-            constexpr float kHomeCurrentA = 0.70f;
-            constexpr float kHomePressRatio = 0.35f;
-            constexpr float kHomeStillDeg = 0.3f;
-            constexpr uint32_t kHomeSampleMs = 200;
-            constexpr uint8_t kHomeStillSamples = 3;
+            constexpr float kHomeVelocityRadS = 0.8f;
+            constexpr float kHomeCurrentA = 0.45f;
+            constexpr float kHomeContactCurrentA = 0.30f;
+            constexpr float kHomeContactVelocityRadS = 0.25f;
+            constexpr uint32_t kHomeContactMs = 100;
+            constexpr uint32_t kHomeStartDelayMs = 300;
+            constexpr float kHomeFaultCurrentA = 0.60f;
+            constexpr uint32_t kHomeFaultMs = 200;
             constexpr uint32_t kHomeStageTimeoutMs = 10000;
-            constexpr float kHomeOvershootDeg = 420.0f;
+            constexpr float kHomeSweepDeg = 420.0f;
+            constexpr uint32_t kHomeLogPeriodMs = 200;
 
             constexpr float kMinTravelDeg = 20.0f;
             constexpr float kMaxTravelDeg = 350.0f;
@@ -129,8 +134,8 @@ namespace picker
             enum class HomePhase : uint8_t
             {
                 idle,
-                seekingFirst,
-                seekingSecond,
+                seekingClosed,
+                seekingOpen,
                 settled,
             };
 
@@ -155,12 +160,16 @@ namespace picker
             uint32_t stallSampleMs = 0;
             float stallSampleDeg = 0.0f;
             uint8_t stallWindows = 0;
-            float homeFirstDeg = 0.0f;
-            float homeSecondDeg = 0.0f;
-            float homeSampleDeg = 0.0f;
-            uint32_t homeSampleMs = 0;
+            float homeClosedDeg = 0.0f;
+            float homeOpenDeg = 0.0f;
+            float homeClosingDir = 1.0f;
+            uint32_t homeStageStartMs = 0;
             uint32_t homeStageDeadlineMs = 0;
-            uint8_t homeStillSamples = 0;
+            uint32_t homePressSinceMs = 0;
+            uint32_t homeFaultSinceMs = 0;
+            uint32_t homeLogMs = 0;
+            bool homePressing = false;
+            bool homeFaultActive = false;
             uint8_t invalidAngleSamples = 0;
 
             bool holding = false;
@@ -642,7 +651,7 @@ namespace picker
                 }
             }
 
-            void beginHomeStage(float _rawTargetDeg, uint32_t _nowMs)
+            void beginHomeSweep(float _rawTargetDeg, uint32_t _nowMs)
             {
                 if (board.applyLimits != nullptr)
                 {
@@ -652,68 +661,115 @@ namespace picker
                 {
                     board.moveToAngleRad(_rawTargetDeg * kDegToRad);
                 }
+                homeStageStartMs = _nowMs;
                 homeStageDeadlineMs = _nowMs + kHomeStageTimeoutMs;
-                homeSampleMs = _nowMs;
-                homeSampleDeg = rawMotorDeg();
-                homeStillSamples = 0;
+                homePressSinceMs = 0;
+                homePressing = false;
+                homeFaultActive = false;
+                homeLogMs = _nowMs;
                 settleSinceMs = 0;
+            }
+
+            void finishHomeFailure(const char* _message)
+            {
+                stop();
+                respond(_message);
             }
 
             void updateHome(uint32_t _nowMs)
             {
-                if (homePhase == HomePhase::idle)
+                if (homePhase == HomePhase::idle || homePhase == HomePhase::settled)
                 {
                     return;
                 }
 
                 const float angle = rawMotorDeg();
                 const float current = fabsf(motorCurrentA());
+                const float speed = fabsf(readVelocityRadS());
 
-                const bool timedOut = _nowMs >= homeStageDeadlineMs;
-                bool hitEnd = false;
-
-                if (_nowMs - homeSampleMs >= kHomeSampleMs)
+                if (_nowMs - homeLogMs >= kHomeLogPeriodMs)
                 {
-                    const bool pressing = current >= kHomeCurrentA * kHomePressRatio;
-                    const bool motionless = fabsf(angle - homeSampleDeg) <= kHomeStillDeg;
-                    homeStillSamples = (pressing && motionless) ? static_cast<uint8_t>(homeStillSamples + 1) : 0;
-                    homeSampleDeg = angle;
-                    homeSampleMs = _nowMs;
-                    hitEnd = homeStillSamples >= kHomeStillSamples;
+                    homeLogMs = _nowMs;
+                    ESP_LOGI(kTag,
+                             "home seek: raw=%.1f deg iq=%.3f A vel=%.2f rad/s",
+                             static_cast<double>(angle),
+                             static_cast<double>(current),
+                             static_cast<double>(speed));
                 }
 
-                if (!hitEnd && !timedOut)
+                if (current >= kHomeFaultCurrentA)
                 {
+                    if (!homeFaultActive)
+                    {
+                        homeFaultActive = true;
+                        homeFaultSinceMs = _nowMs;
+                    }
+                    else if ((_nowMs - homeFaultSinceMs) >= kHomeFaultMs)
+                    {
+                        finishHomeFailure("error home overcurrent");
+                        return;
+                    }
+                }
+                else
+                {
+                    homeFaultActive = false;
+                }
+
+                if (_nowMs >= homeStageDeadlineMs)
+                {
+                    finishHomeFailure("error home timeout");
                     return;
                 }
 
-                if (homePhase == HomePhase::seekingFirst)
+                const bool contactWindow = (_nowMs - homeStageStartMs) >= kHomeStartDelayMs;
+                const bool pressing = contactWindow && current >= kHomeContactCurrentA &&
+                                      (!std::isfinite(speed) || speed <= kHomeContactVelocityRadS);
+                if (!pressing)
                 {
-                    homeFirstDeg = angle;
-                    homePhase = HomePhase::seekingSecond;
-                    beginHomeStage(angle - kHomeOvershootDeg, _nowMs);
+                    homePressing = false;
+                    return;
+                }
+                if (!homePressing)
+                {
+                    homePressing = true;
+                    homePressSinceMs = _nowMs;
+                }
+                if ((_nowMs - homePressSinceMs) < kHomeContactMs)
+                {
+                    return;
+                }
+                homePressing = false;
+
+                if (homePhase == HomePhase::seekingClosed)
+                {
+                    homeClosedDeg = angle;
+                    homePhase = HomePhase::seekingOpen;
+                    ESP_LOGI(kTag,
+                             "home closed contact: raw=%.1f deg iq=%.3f A",
+                             static_cast<double>(angle),
+                             static_cast<double>(current));
+                    beginHomeSweep(homeClosedDeg - homeClosingDir * kHomeSweepDeg, _nowMs);
                     return;
                 }
 
-                homeSecondDeg = angle;
+                homeOpenDeg = angle;
+                ESP_LOGI(kTag,
+                         "home open contact: raw=%.1f deg iq=%.3f A",
+                         static_cast<double>(angle),
+                         static_cast<double>(current));
                 stopJob();
 
-                const float first = homeFirstDeg;
-                const float second = homeSecondDeg;
-                const float span = fabsf(first - second);
+                const float span = fabsf(homeClosedDeg - homeOpenDeg);
                 if (!std::isfinite(span) || span < kMinTravelDeg || span > kMaxTravelDeg)
                 {
-                    state = State::idle;
-                    object = ObjectStatus::atTarget;
-                    applyIdleHold();
-                    char line[80];
+                    char line[48];
                     snprintf(line, sizeof(line), "error home travel %.1f", static_cast<double>(span));
-                    respond(line);
+                    finishHomeFailure(line);
                     return;
                 }
 
-                const float low = fminf(first, second);
-                const float high = fmaxf(first, second);
+                const float low = fminf(homeClosedDeg, homeOpenDeg);
+                const float high = fmaxf(homeClosedDeg, homeOpenDeg);
                 const bool openAtHigh = cfg.openPolarity > 0;
                 cfg.referenceDeg = openAtHigh ? high : low;
                 cfg.openAngleDeg = 0.0f;
@@ -722,6 +778,7 @@ namespace picker
 
                 state = State::idle;
                 object = ObjectStatus::atTarget;
+                homePhase = HomePhase::settled;
                 applyIdleHold();
 
                 char line[96];
@@ -730,7 +787,6 @@ namespace picker
                          static_cast<double>(cfg.openAngleDeg),
                          static_cast<double>(cfg.closedAngleDeg));
                 respond(line);
-                homePhase = HomePhase::settled;
                 saveConfig(false);
             }
 
@@ -1698,48 +1754,58 @@ namespace picker
             stopJob();
             state = State::closing;
             object = ObjectStatus::moving;
-            homePhase = HomePhase::seekingFirst;
+            homePhase = HomePhase::seekingClosed;
+            homeClosingDir = (cfg.openPolarity > 0) ? -1.0f : 1.0f;
 
             const uint32_t now = nowMs();
-            beginHomeStage(rawMotorDeg() + kHomeOvershootDeg, now);
+            beginHomeSweep(rawMotorDeg() + homeClosingDir * kHomeSweepDeg, now);
             return MotionResult::accepted;
         }
 
-        MotionResult runFocCalibration()
+        FocResult runFocCalibration()
         {
             if (state == State::fault)
             {
-                return MotionResult::rejected;
+                return FocResult::fault;
             }
             if (isBusy())
             {
-                return MotionResult::rejected;
+                return FocResult::busy;
             }
             if (board.runFocCalibration == nullptr)
             {
-                return MotionResult::rejected;
+                return FocResult::unsupported;
             }
-            const BlockReason hardware = evaluateReadiness(true);
-            if (hardware != BlockReason::none)
+            const float bus = hookValue(board.busVolts, NAN);
+            if (!std::isfinite(bus) || bus < kFocCalibrationMinBusVolts)
             {
-                block = hardware;
-                return MotionResult::rejected;
+                return FocResult::noSupply;
+            }
+            if (!std::isfinite(motorDeg()))
+            {
+                return FocResult::encoder;
+            }
+            if (board.driverFault != nullptr && board.driverFault())
+            {
+                return FocResult::driverFault;
+            }
+            const float temperature = hookValue(board.boardTemperatureC, NAN);
+            if (std::isfinite(temperature) && temperature >= kOvertemperatureC)
+            {
+                return FocResult::overtemperature;
             }
 
-            // Hand the bridge over completely: initFOC() drives the d axis itself to
-            // find the zero, and an outer loop still calling move() on top of that
-            // fights it for the same current. The hook drops the bridge itself so the
-            // no-op path (zero already valid) does not leave the grip limp.
             suspended = true;
-            const bool ok = board.runFocCalibration();
+            alignmentReady = false;
+            const FocResult result = board.runFocCalibration();
             suspended = false;
-
-            alignmentReady = ok;
-            // startInternal re-closes the bridge and rebuilds the idle hold when the
-            // zero is back and the travel span is known; otherwise it parks the unit
-            // at notCalibrated with the bridge open, which is the only safe end state.
-            startInternal(false);
-            return ok ? MotionResult::accepted : MotionResult::rejected;
+            alignmentReady = (result == FocResult::ok);
+            stop();
+            if (!alignmentReady || !calibrated)
+            {
+                block = BlockReason::notCalibrated;
+            }
+            return result;
         }
 
         MotionResult moveTo(float _openingPercent, float _forceA, float _speedPercent)
