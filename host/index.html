@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>EasyPicker Twin</title>
+  </head>
+  <body>
+    <div id="app">
+      <header class="topbar">
+        <div class="brand">
+          <div class="brand-mark"><i></i><i></i></div>
+          <div class="brand-text">
+            <div class="brand-title">EasyPicker</div>
+            <div class="brand-sub">Digital Twin · BLE Telemetry</div>
+          </div>
+        </div>
+
+        <div class="conn">
+          <button id="btn-connect" class="btn primary">连接设备</button>
+          <div class="conn-info">
+            <span id="conn-dot" class="dot"></span>
+            <div class="conn-text">
+              <div id="conn-name">未连接</div>
+              <div id="conn-sub" class="mono">—</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="top-actions">
+          <span id="replay-badge" class="replay-badge hidden">回放中 <b id="replay-speed">1×</b></span>
+          <button id="btn-record" class="btn ghost"><span class="rec-dot"></span><span id="rec-label">录制</span></button>
+          <button id="btn-play" class="btn ghost">回放…</button>
+          <button id="btn-stop" class="btn danger big" title="立即停止并断开驱动桥">!STOP</button>
+        </div>
+      </header>
+
+      <main>
+        <section class="viewport">
+          <div id="twin"></div>
+          <div class="vp-top">
+            <div class="vp-chip">
+              <span id="vp-state" class="mono">DISABLED</span>
+              <span class="vp-sep"></span>
+              <span id="vp-open" class="mono">—</span>
+            </div>
+            <div id="stale-badge" class="stale-badge hidden">遥测中断 · 画面冻结</div>
+          </div>
+          <div class="vp-bottom">
+            <button id="btn-ref" class="btn ghost small">设为参考姿态</button>
+            <button id="btn-view" class="btn ghost small">重置视角</button>
+            <span class="hint">拖动旋转 · 滚轮缩放</span>
+          </div>
+          <div id="twin-loading" class="twin-loading">加载 3D 模型…</div>
+        </section>
+
+        <aside class="panel">
+          <div class="card">
+            <div class="card-head">
+              <h2>状态</h2>
+              <span id="st-stream" class="tag mono">— Hz</span>
+            </div>
+            <div class="state-row">
+              <span id="st-state" class="state-badge">disabled</span>
+              <span id="st-object" class="obj">—</span>
+              <span id="st-fault" class="chip fault hidden">—</span>
+              <span id="st-block" class="chip block hidden">—</span>
+            </div>
+            <div class="gauge">
+              <div class="gauge-label">开度</div>
+              <div class="gauge-value"><span id="st-open">--</span><small>%</small></div>
+              <div class="bar"><i id="st-open-bar"></i></div>
+            </div>
+            <div class="metrics">
+              <div class="metric"><label>夹持力</label><b id="st-force">--</b><span>N</span></div>
+              <div class="metric"><label>电流</label><b id="st-current">--</b><span>A</span></div>
+              <div class="metric"><label>母线</label><b id="st-bus">--</b><span>V</span></div>
+              <div class="metric"><label>板温</label><b id="st-temp">--</b><span>°C</span></div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h2>姿态 <span class="head-note">相对参考</span></h2>
+              <span id="att-flags" class="tag mono">—</span>
+            </div>
+            <div class="att-row">
+              <div><label>ROLL</label><b id="att-roll">--</b><span>°</span></div>
+              <div><label>PITCH</label><b id="att-pitch">--</b><span>°</span></div>
+              <div><label>YAW</label><b id="att-yaw">--</b><span>°</span></div>
+            </div>
+            <div id="att-gyro" class="mono small dim">gyro —</div>
+          </div>
+
+          <div class="card grow">
+            <div class="card-head">
+              <h2>60 s 曲线</h2>
+              <div class="legend">
+                <span class="lg open">开度 %</span>
+                <span class="lg force">力 N</span>
+                <span class="lg curr">电流 A</span>
+              </div>
+            </div>
+            <div class="chart-wrap"><canvas id="chart"></canvas></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h2>控制</h2>
+              <span id="ctrl-mode" class="tag">BLE</span>
+            </div>
+            <div class="ctl-grid">
+              <button id="btn-grip" class="btn action">闭合 #GRIP</button>
+              <button id="btn-release" class="btn action secondary">张开 #RELEASE</button>
+              <button id="btn-start" class="btn ghost">!START</button>
+              <button id="btn-foc" class="btn ghost">!FOC</button>
+              <button id="btn-cal" class="btn ghost">!CAL</button>
+            </div>
+            <div class="motion-row">
+              <label><span>目标 %</span><input id="mv-pos" type="number" min="0" max="100" step="1" value="50" /></label>
+              <label><span>力度 A</span><input id="mv-force" type="number" min="0.05" max="1" step="0.05" placeholder="默认" /></label>
+              <label><span>速度 %</span><input id="mv-speed" type="number" min="5" max="100" step="5" placeholder="默认" /></label>
+              <button id="btn-move" class="btn action violet">运动 &gt;</button>
+            </div>
+            <div id="ctrl-note" class="ctrl-note">未连接</div>
+          </div>
+        </aside>
+      </main>
+
+      <section class="logwrap">
+        <div class="log-head">
+          <span>日志</span>
+          <span id="log-meta" class="mono dim"></span>
+        </div>
+        <div id="log" class="log"></div>
+        <div class="cmd-row">
+          <span class="prompt">›</span>
+          <input id="cmd" type="text" maxlength="63" placeholder="输入指令，如 #STATUS / >50,0.5,35 / #GRIP" spellcheck="false" autocomplete="off" />
+          <button id="btn-send" class="btn primary">发送</button>
+        </div>
+      </section>
+    </div>
+
+    <dialog id="dlg-connect" class="dlg">
+      <div class="dlg-head">
+        <h3>连接 EasyPicker</h3>
+        <button class="dlg-close" data-close="dlg-connect">✕</button>
+      </div>
+      <div class="dlg-body">
+        <div class="scan-bar">
+          <span id="scan-status" class="dim small">扫描附近的 EasyPicker-* 设备…</span>
+          <button id="btn-rescan" class="btn ghost small">重新扫描</button>
+        </div>
+        <div id="dev-list" class="dev-list"></div>
+        <div class="dlg-foot">
+          <label class="auto-conn"><input id="opt-autoconn" type="checkbox" checked /> 记住并自动重连上次设备</label>
+        </div>
+      </div>
+    </dialog>
+
+    <dialog id="dlg-confirm" class="dlg small">
+      <div class="dlg-head"><h3 id="confirm-title">确认</h3></div>
+      <div class="dlg-body">
+        <p id="confirm-text"></p>
+        <div class="dlg-actions">
+          <button id="confirm-cancel" class="btn ghost">取消</button>
+          <button id="confirm-ok" class="btn danger">确认执行</button>
+        </div>
+      </div>
+    </dialog>
+
+    <dialog id="dlg-replay" class="dlg small">
+      <div class="dlg-head">
+        <h3>回放 JSONL</h3>
+        <button class="dlg-close" data-close="dlg-replay">✕</button>
+      </div>
+      <div class="dlg-body">
+        <p class="dim small">选择录制文件（<code>Documents/EasyPicker/recordings/*.jsonl</code>）。回放离线复现遥测曲线、3D 姿态与命令日志。</p>
+        <div class="replay-opts">
+          <label>速度
+            <select id="replay-speed-sel">
+              <option value="0.5">0.5×</option>
+              <option value="1" selected>1×</option>
+              <option value="2">2×</option>
+              <option value="4">4×</option>
+            </select>
+          </label>
+          <span id="replay-file-name" class="mono dim small">未选择文件</span>
+          <button id="replay-pick" class="btn ghost small">选择文件…</button>
+        </div>
+        <div class="dlg-actions">
+          <button id="replay-cancel" class="btn ghost">取消</button>
+          <button id="replay-start" class="btn primary" disabled>开始回放</button>
+        </div>
+      </div>
+    </dialog>
+
+    <input id="file-replay" type="file" accept=".jsonl,.json,.txt" class="hidden" />
+
+    <div id="toast" class="toast hidden"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

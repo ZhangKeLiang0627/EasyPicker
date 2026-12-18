@@ -1,0 +1,995 @@
+import "./style.css";
+import { Euler, Quaternion } from "three";
+import { bridge, type BleEvent, type DeviceInfo } from "./bridge";
+import {
+  TelemetryParser,
+  STATE_NAMES,
+  OBJECT_NAMES,
+  BLOCK_NAMES,
+  FAULT_NAMES,
+  FLAG_CALIBRATED,
+  FLAG_FOC_READY,
+  FLAG_BLOCKED,
+  FLAG_IMU_VALID,
+  hexToBytes,
+  type AttitudeFrame,
+  type StatusFrame,
+  type SyncFrame,
+} from "./proto";
+import { StripChart } from "./chart";
+import { createTwin, type Twin } from "./twin";
+
+function $<T extends HTMLElement>(id: string): T {
+  const node = document.getElementById(id);
+  if (!node) throw new Error(`missing element #${id}`);
+  return node as T;
+}
+
+const el = {
+  viewport: document.querySelector<HTMLElement>(".viewport")!,
+  twinHost: $<HTMLDivElement>("twin"),
+  twinLoading: $<HTMLDivElement>("twin-loading"),
+  vpState: $<HTMLSpanElement>("vp-state"),
+  vpOpen: $<HTMLSpanElement>("vp-open"),
+  staleBadge: $<HTMLDivElement>("stale-badge"),
+  btnRef: $<HTMLButtonElement>("btn-ref"),
+  btnView: $<HTMLButtonElement>("btn-view"),
+  btnConnect: $<HTMLButtonElement>("btn-connect"),
+  connDot: $<HTMLSpanElement>("conn-dot"),
+  connName: $<HTMLDivElement>("conn-name"),
+  connSub: $<HTMLDivElement>("conn-sub"),
+  btnStop: $<HTMLButtonElement>("btn-stop"),
+  btnRecord: $<HTMLButtonElement>("btn-record"),
+  recLabel: $<HTMLSpanElement>("rec-label"),
+  btnPlay: $<HTMLButtonElement>("btn-play"),
+  replayBadge: $<HTMLSpanElement>("replay-badge"),
+  replaySpeed: $<HTMLElement>("replay-speed"),
+  stStream: $<HTMLSpanElement>("st-stream"),
+  stState: $<HTMLSpanElement>("st-state"),
+  stObject: $<HTMLSpanElement>("st-object"),
+  stFault: $<HTMLSpanElement>("st-fault"),
+  stBlock: $<HTMLSpanElement>("st-block"),
+  stOpen: $<HTMLSpanElement>("st-open"),
+  stOpenBar: $<HTMLElement>("st-open-bar"),
+  stForce: $<HTMLElement>("st-force"),
+  stCurrent: $<HTMLElement>("st-current"),
+  stBus: $<HTMLElement>("st-bus"),
+  stTemp: $<HTMLElement>("st-temp"),
+  attFlags: $<HTMLSpanElement>("att-flags"),
+  attRoll: $<HTMLElement>("att-roll"),
+  attPitch: $<HTMLElement>("att-pitch"),
+  attYaw: $<HTMLElement>("att-yaw"),
+  attGyro: $<HTMLDivElement>("att-gyro"),
+  chart: $<HTMLCanvasElement>("chart"),
+  btnGrip: $<HTMLButtonElement>("btn-grip"),
+  btnRelease: $<HTMLButtonElement>("btn-release"),
+  btnStart: $<HTMLButtonElement>("btn-start"),
+  btnFoc: $<HTMLButtonElement>("btn-foc"),
+  btnCal: $<HTMLButtonElement>("btn-cal"),
+  mvPos: $<HTMLInputElement>("mv-pos"),
+  mvForce: $<HTMLInputElement>("mv-force"),
+  mvSpeed: $<HTMLInputElement>("mv-speed"),
+  btnMove: $<HTMLButtonElement>("btn-move"),
+  ctrlMode: $<HTMLSpanElement>("ctrl-mode"),
+  ctrlNote: $<HTMLDivElement>("ctrl-note"),
+  log: $<HTMLDivElement>("log"),
+  cmd: $<HTMLInputElement>("cmd"),
+  btnSend: $<HTMLButtonElement>("btn-send"),
+  dlgConnect: $<HTMLDialogElement>("dlg-connect"),
+  devList: $<HTMLDivElement>("dev-list"),
+  scanStatus: $<HTMLSpanElement>("scan-status"),
+  btnRescan: $<HTMLButtonElement>("btn-rescan"),
+  optAutoConn: $<HTMLInputElement>("opt-autoconn"),
+  dlgConfirm: $<HTMLDialogElement>("dlg-confirm"),
+  confirmTitle: $<HTMLHeadingElement>("confirm-title"),
+  confirmText: $<HTMLParagraphElement>("confirm-text"),
+  confirmOk: $<HTMLButtonElement>("confirm-ok"),
+  confirmCancel: $<HTMLButtonElement>("confirm-cancel"),
+  dlgReplay: $<HTMLDialogElement>("dlg-replay"),
+  replayPick: $<HTMLButtonElement>("replay-pick"),
+  replayFileName: $<HTMLSpanElement>("replay-file-name"),
+  replaySpeedSel: $<HTMLSelectElement>("replay-speed-sel"),
+  replayStart: $<HTMLButtonElement>("replay-start"),
+  replayCancel: $<HTMLButtonElement>("replay-cancel"),
+  fileReplay: $<HTMLInputElement>("file-replay"),
+  toast: $<HTMLDivElement>("toast"),
+};
+
+const LAST_KEY = "easypicker.lastDevice";
+const AUTO_KEY = "easypicker.autoReconnect";
+
+interface RecLine {
+  t: number;
+  k: "telem" | "reply" | "cmd";
+  d?: string;
+  s?: string;
+}
+
+interface ReplayState {
+  lines: RecLine[];
+  idx: number;
+  baseT: number;
+  speed: number;
+  startedAt: number;
+  timer: number | null;
+  name: string;
+}
+
+const link = {
+  connected: false,
+  connecting: false,
+  address: null as string | null,
+  name: "",
+  rssi: null as number | null,
+  autoReconnect: true,
+};
+
+const telemetry: {
+  status: StatusFrame | null;
+  attitude: AttitudeFrame | null;
+  sync: SyncFrame | null;
+  lastStatusTs: number;
+  lastSyncTs: number;
+  lastAttTs: number;
+} = { status: null, attitude: null, sync: null, lastStatusTs: 0, lastSyncTs: 0, lastAttTs: 0 };
+
+const parser = new TelemetryParser();
+const decoder = new TextDecoder();
+let replyBuf = "";
+let twin: Twin | null = null;
+let chart: StripChart | null = null;
+let stale = false;
+let manualDisconnectFlag = false;
+let reconnectTimer: number | null = null;
+let reconnectAttempt = 0;
+let refQuat: Quaternion | null = null;
+let pendingReplay: { lines: RecLine[]; name: string } | null = null;
+
+let recordLines: RecLine[] | null = null;
+let recordStart = 0;
+let recordTimer: number | null = null;
+let replay: ReplayState | null = null;
+let toastTimer: number | null = null;
+
+// ---------------------------------------------------------------- utilities
+
+function pad2(n: number): string {
+  return String(n).padStart(2, "0");
+}
+
+function timeString(tsUnix: number): string {
+  const d = new Date(tsUnix);
+  return `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}.${String(d.getMilliseconds()).padStart(3, "0")}`;
+}
+
+function toast(message: string): void {
+  el.toast.textContent = message;
+  el.toast.classList.remove("hidden");
+  if (toastTimer !== null) clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => el.toast.classList.add("hidden"), 2600);
+}
+
+function logLine(kind: "tx" | "rx" | "sys" | "err", text: string, tsUnix?: number): void {
+  const row = document.createElement("div");
+  row.className = `log-line ${kind === "err" ? "err" : kind}`;
+  const t = document.createElement("span");
+  t.className = "t";
+  t.textContent = timeString(tsUnix ?? Date.now());
+  const dir = document.createElement("span");
+  dir.className = "dir";
+  dir.textContent = kind === "tx" ? "→" : kind === "rx" ? "←" : kind === "err" ? "!" : "·";
+  const body = document.createElement("span");
+  body.className = "text";
+  body.textContent = text;
+  row.append(t, dir, body);
+  const nearBottom = el.log.scrollHeight - el.log.scrollTop - el.log.clientHeight < 48;
+  el.log.appendChild(row);
+  while (el.log.childElementCount > 420) el.log.firstElementChild?.remove();
+  if (nearBottom) el.log.scrollTop = el.log.scrollHeight;
+}
+
+// ---------------------------------------------------------------- recording
+
+function isoStamp(d = new Date()): string {
+  return `${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}-${pad2(d.getHours())}${pad2(d.getMinutes())}${pad2(d.getSeconds())}`;
+}
+
+function updateRecLabel(): void {
+  if (!recordLines) return;
+  const sec = Math.floor((Date.now() - recordStart) / 1000);
+  el.recLabel.textContent = `录制 ${pad2(Math.floor(sec / 60))}:${pad2(sec % 60)}`;
+}
+
+function toggleRecord(): void {
+  if (replay) {
+    toast("回放中不可录制");
+    return;
+  }
+  if (!link.connected) {
+    toast("请先连接设备");
+    return;
+  }
+  if (!recordLines) {
+    recordLines = [];
+    recordStart = Date.now();
+    el.btnRecord.classList.add("recording");
+    el.recLabel.textContent = "录制 00:00";
+    recordTimer = window.setInterval(updateRecLabel, 500);
+    logLine("sys", "开始录制 → JSONL");
+  } else {
+    void stopRecord(true);
+  }
+}
+
+async function stopRecord(save: boolean): Promise<void> {
+  if (!recordLines) return;
+  const lines = recordLines;
+  recordLines = null;
+  if (recordTimer !== null) {
+    clearInterval(recordTimer);
+    recordTimer = null;
+  }
+  el.btnRecord.classList.remove("recording");
+  el.recLabel.textContent = "录制";
+  if (!save || lines.length === 0) {
+    logLine("sys", "录制已取消");
+    return;
+  }
+  const content = lines.map((l) => JSON.stringify(l)).join("\n") + "\n";
+  const filename = `rec-${isoStamp()}.jsonl`;
+  try {
+    if (bridge.isTauri) {
+      const savedPath = await bridge.saveRecording(filename, content);
+      logLine("sys", `录制已保存（${lines.length} 行）→ ${savedPath}`);
+      toast(`已保存：${savedPath}`);
+    } else {
+      const url = URL.createObjectURL(new Blob([content], { type: "application/x-ndjson" }));
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      a.click();
+      URL.revokeObjectURL(url);
+      logLine("sys", `录制已导出 ${filename}（${lines.length} 行）`);
+    }
+  } catch (e) {
+    logLine("err", `保存录制失败：${String(e)}`);
+  }
+}
+
+function pushRecord(line: RecLine): void {
+  if (recordLines) recordLines.push(line);
+}
+
+// ---------------------------------------------------------------- telemetry
+
+function resetTelemetryState(): void {
+  parser.reset();
+  replyBuf = "";
+  telemetry.status = null;
+  telemetry.attitude = null;
+  telemetry.sync = null;
+  telemetry.lastStatusTs = 0;
+  telemetry.lastSyncTs = 0;
+  telemetry.lastAttTs = 0;
+  refQuat = null;
+  chart?.clear();
+  twin?.setStatus(null);
+  el.stStream.textContent = "— Hz";
+  el.stState.textContent = "disabled";
+  el.stState.className = "state-badge";
+  el.stObject.textContent = "—";
+  el.stFault.classList.add("hidden");
+  el.stBlock.classList.add("hidden");
+  el.stOpen.textContent = "--";
+  el.stOpenBar.style.width = "0%";
+  el.stForce.textContent = "--";
+  el.stCurrent.textContent = "--";
+  el.stBus.textContent = "--";
+  el.stTemp.textContent = "--";
+  el.attRoll.textContent = "--";
+  el.attPitch.textContent = "--";
+  el.attYaw.textContent = "--";
+  el.attGyro.textContent = "gyro —";
+  el.attFlags.textContent = "—";
+  el.vpState.textContent = "DISABLED";
+  el.vpOpen.textContent = "—";
+}
+
+function stateClass(state: number): string {
+  if (state === 1) return "idle";
+  if (state === 3 || state === 4) return "holding";
+  if (state === 2 || state === 5) return "moving";
+  if (state === 6) return "fault";
+  return "disabled";
+}
+
+function flagsTag(flags: number): string {
+  const parts: string[] = [];
+  parts.push(flags & FLAG_CALIBRATED ? "CAL" : "cal-");
+  parts.push(flags & FLAG_FOC_READY ? "FOC" : "foc-");
+  parts.push(flags & FLAG_BLOCKED ? "BLK" : "blk-");
+  parts.push(flags & FLAG_IMU_VALID ? "IMU" : "imu-");
+  return parts.join(" ");
+}
+
+function applyStatus(frame: StatusFrame): void {
+  const stateName = STATE_NAMES[frame.state] ?? `state${frame.state}`;
+  const objectName = OBJECT_NAMES[frame.object] ?? `object${frame.object}`;
+  el.stState.textContent = stateName;
+  el.stState.className = `state-badge ${stateClass(frame.state)}`;
+  el.stObject.textContent = objectName;
+
+  if (frame.fault !== 0) {
+    el.stFault.textContent = `FAULT 0x${frame.fault.toString(16).padStart(2, "0").toUpperCase()} ${FAULT_NAMES[frame.fault] ?? ""}`;
+    el.stFault.classList.remove("hidden");
+  } else {
+    el.stFault.classList.add("hidden");
+  }
+  if (frame.block !== 0) {
+    el.stBlock.textContent = `BLOCK ${BLOCK_NAMES[frame.block] ?? frame.block}`;
+    el.stBlock.classList.remove("hidden");
+  } else {
+    el.stBlock.classList.add("hidden");
+  }
+
+  el.stOpen.textContent = frame.opening.toFixed(1);
+  el.stOpenBar.style.width = `${Math.max(0, Math.min(100, frame.opening))}%`;
+  el.stForce.textContent = frame.forceN.toFixed(2);
+  el.stCurrent.textContent = frame.currentA.toFixed(3);
+  el.stCurrent.parentElement?.classList.toggle("over", frame.currentA >= 1.0);
+  el.stBus.textContent = frame.busV.toFixed(1);
+  el.stTemp.textContent = frame.tempC.toFixed(1);
+  el.attFlags.textContent = flagsTag(frame.flags);
+  el.vpState.textContent = stateName.toUpperCase();
+  el.vpOpen.textContent = `开度 ${frame.opening.toFixed(1)}%`;
+}
+
+function quatFromAttitude(frame: { roll: number; pitch: number; yaw: number }): Quaternion {
+  const d2r = Math.PI / 180;
+  return new Quaternion().setFromEuler(new Euler(frame.roll * d2r, frame.pitch * d2r, frame.yaw * d2r, "ZYX"));
+}
+
+function applyAttitude(frame: AttitudeFrame): void {
+  const q = quatFromAttitude(frame);
+  if (!refQuat) refQuat = q.clone();
+  const delta = refQuat.clone().invert().multiply(q);
+  const euler = new Euler().setFromQuaternion(delta, "ZYX");
+  const r2d = 180 / Math.PI;
+  el.attRoll.textContent = (euler.x * r2d).toFixed(1);
+  el.attPitch.textContent = (euler.y * r2d).toFixed(1);
+  el.attYaw.textContent = (euler.z * r2d).toFixed(1);
+  el.attGyro.textContent = `gyro ${frame.gyroDps[0].toFixed(1)} / ${frame.gyroDps[1].toFixed(1)} / ${frame.gyroDps[2].toFixed(1)} °/s · |a| ${frame.accelMag.toFixed(2)} m/s²`;
+  twin?.setAttitude({ roll: frame.roll, pitch: frame.pitch, yaw: frame.yaw });
+}
+
+function feedTelemetryHex(hex: string, tsUnix: number): void {
+  void tsUnix;
+  const frames = parser.push(hexToBytes(hex));
+  const nowPerf = performance.now();
+  for (const frame of frames) {
+    if (frame.kind === "status") {
+      telemetry.status = frame;
+      telemetry.lastStatusTs = nowPerf;
+      applyStatus(frame);
+      twin?.setStatus(frame);
+      chart?.push(nowPerf, frame.opening, frame.forceN, frame.currentA);
+    } else if (frame.kind === "attitude") {
+      telemetry.attitude = frame;
+      telemetry.lastAttTs = nowPerf;
+      applyAttitude(frame);
+    } else {
+      telemetry.sync = frame;
+      telemetry.lastSyncTs = nowPerf;
+      el.stStream.textContent = `${frame.streamHz} Hz`;
+    }
+  }
+}
+
+function handleReplyChunk(hex: string, tsUnix: number): void {
+  pushRecord({ t: tsUnix, k: "reply", d: hex });
+  const text = decoder.decode(hexToBytes(hex));
+  replyBuf += text;
+  let index: number;
+  while ((index = replyBuf.indexOf("\n")) >= 0) {
+    const line = replyBuf.slice(0, index).replace(/\r$/, "");
+    replyBuf = replyBuf.slice(index + 1);
+    if (!line.trim()) continue;
+    logLine(line.startsWith("error") ? "err" : "rx", line, tsUnix);
+  }
+}
+
+function handleTelemetryChunk(hex: string, tsUnix: number): void {
+  pushRecord({ t: tsUnix, k: "telem", d: hex });
+  feedTelemetryHex(hex, tsUnix);
+}
+
+function handleBleEvent(event: BleEvent): void {
+  if (replay) return;
+  if (event.kind === "reply" && event.data) {
+    handleReplyChunk(event.data, event.ts);
+  } else if (event.kind === "telemetry" && event.data) {
+    handleTelemetryChunk(event.data, event.ts);
+  } else if (event.kind === "disconnected") {
+    const wasActive = markDisconnected();
+    if (manualDisconnectFlag) {
+      manualDisconnectFlag = false;
+      if (wasActive) logLine("sys", "已断开连接");
+      return;
+    }
+    if (wasActive) {
+      logLine("err", `连接断开${event.message ? `（${event.message}）` : ""}`);
+      scheduleReconnect();
+    }
+  } else if (event.kind === "error") {
+    logLine("err", `BLE 错误：${event.message ?? "未知"}`);
+  }
+}
+
+// ---------------------------------------------------------------- connection
+
+function markDisconnected(): boolean {
+  const wasActive = link.connected || link.connecting;
+  link.connected = false;
+  link.connecting = false;
+  if (recordLines) void stopRecord(true);
+  return wasActive;
+}
+
+function cancelReconnect(): void {
+  if (reconnectTimer !== null) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+}
+
+function scheduleReconnect(): void {
+  if (!link.address || !link.autoReconnect) return;
+  cancelReconnect();
+  reconnectAttempt += 1;
+  if (reconnectAttempt > 10) {
+    logLine("err", "自动重连失败，已停止（可手动连接）");
+    reconnectAttempt = 0;
+    return;
+  }
+  logLine("sys", `自动重连 ${link.address}（第 ${reconnectAttempt} 次）…`);
+  reconnectTimer = window.setTimeout(() => {
+    reconnectTimer = null;
+    if (link.address) void connectTo(link.address, link.name, reconnectAttempt > 0);
+  }, 1600);
+}
+
+async function connectTo(address: string, name: string | undefined, isRetry: boolean): Promise<void> {
+  if (link.connecting) return;
+  cancelReconnect();
+  manualDisconnectFlag = false;
+  link.connecting = true;
+  updateConnUI();
+  logLine("sys", `正在连接 ${name || address} …`);
+  try {
+    const info = await bridge.connect(address);
+    resetTelemetryState();
+    link.connected = true;
+    link.connecting = false;
+    link.address = address;
+    const infoName = /name=([^\s]+)/.exec(info)?.[1];
+    link.name = name || infoName || address;
+    reconnectAttempt = 0;
+    try {
+      localStorage.setItem(LAST_KEY, JSON.stringify({ address, name: link.name, rssi: link.rssi }));
+      localStorage.setItem(AUTO_KEY, link.autoReconnect ? "1" : "0");
+    } catch {
+      /* ignore */
+    }
+    logLine("sys", `已连接 ${link.name}（${address}）${info ? ` · ${info}` : ""}`);
+    updateConnUI();
+    // Handshake: identify, status, config snapshot.
+    void sendCmd("#INFO");
+    void sendCmd("#STATUS");
+    void sendCmd("#CONFIG");
+    void sendCmd("#STREAM");
+    window.setTimeout(() => {
+      if (!link.connected || replay) return;
+      if (telemetry.lastSyncTs === 0) {
+        logLine("sys", "未收到遥测，请求 #STREAM 20");
+        void sendCmd("#STREAM 20");
+      }
+    }, 1600);
+  } catch (e) {
+    link.connected = false;
+    link.connecting = false;
+    const message = typeof e === "string" ? e : String(e);
+    logLine("err", `连接失败：${message}`);
+    if (!isRetry) toast(`连接失败：${message}`);
+    updateConnUI();
+    if (isRetry) scheduleReconnect();
+  }
+}
+
+async function manualDisconnect(): Promise<void> {
+  cancelReconnect();
+  reconnectAttempt = 0;
+  manualDisconnectFlag = true;
+  try {
+    await bridge.disconnect();
+  } catch (e) {
+    logLine("err", `断开失败：${String(e)}`);
+  }
+  const was = markDisconnected();
+  if (was && manualDisconnectFlag) {
+    manualDisconnectFlag = false;
+    logLine("sys", "已断开连接");
+  }
+  updateConnUI();
+}
+
+async function sendCmd(raw: string): Promise<void> {
+  const text = raw.trim();
+  if (!text) return;
+  if (replay) {
+    toast("回放模式下不可发送");
+    return;
+  }
+  if (!link.connected) {
+    toast("未连接设备");
+    return;
+  }
+  logLine("tx", text);
+  pushRecord({ t: Date.now(), k: "cmd", s: text });
+  try {
+    await bridge.write(text);
+  } catch (e) {
+    logLine("err", `发送失败：${String(e)}`);
+  }
+}
+
+function confirmDialog(title: string, text: string, onOk: () => void): void {
+  el.confirmTitle.textContent = title;
+  el.confirmText.textContent = text;
+  const handler = (): void => {
+    el.confirmOk.removeEventListener("click", handler);
+    el.dlgConfirm.close();
+    onOk();
+  };
+  const closeHandler = (): void => {
+    el.confirmOk.removeEventListener("click", handler);
+  };
+  el.dlgConfirm.addEventListener("close", closeHandler, { once: true });
+  el.confirmOk.addEventListener("click", handler);
+  el.dlgConfirm.showModal();
+}
+
+// ---------------------------------------------------------------- UI updates
+
+function updateConnUI(): void {
+  el.connDot.className = "dot";
+  if (link.connected) el.connDot.classList.add("on");
+  else if (link.connecting) el.connDot.classList.add("busy");
+
+  if (link.connected) {
+    el.connName.textContent = link.name || link.address || "已连接";
+    el.connSub.textContent = `${link.address ?? ""}${link.rssi !== null ? ` · RSSI ${link.rssi} dBm` : ""}`;
+    el.btnConnect.textContent = "断开连接";
+  } else if (link.connecting) {
+    el.connName.textContent = "连接中…";
+    el.connSub.textContent = link.address ?? "—";
+    el.btnConnect.textContent = "连接中…";
+  } else {
+    el.connName.textContent = "未连接";
+    el.connSub.textContent = bridge.isTauri ? "点击「连接设备」扫描 EasyPicker-*" : "浏览器预览模式（BLE 不可用）";
+    el.btnConnect.textContent = "连接设备";
+  }
+  el.btnConnect.disabled = link.connecting;
+}
+
+function updateControlState(): void {
+  const live = link.connected && !replay;
+  const status = telemetry.status;
+  const moving = status !== null && (status.state === 2 || status.state === 5);
+  const faulted = status !== null && (status.state === 6 || status.fault !== 0);
+  const busLow = status !== null && status.busV < 10.0;
+  const block = status?.block ?? 0;
+  const calibrated = status !== null ? (status.flags & FLAG_CALIBRATED) !== 0 && (status.flags & FLAG_FOC_READY) !== 0 : false;
+  const bridgeOff = status !== null && status.state === 0;
+
+  el.btnGrip.disabled = !live || moving || bridgeOff;
+  el.btnRelease.disabled = !live || moving || bridgeOff;
+  el.btnMove.disabled = !live || moving || bridgeOff;
+  el.btnStart.disabled = !live || moving;
+  el.btnFoc.disabled = !live || moving || busLow;
+  el.btnCal.disabled = !live || moving || busLow;
+  el.btnStop.disabled = !live;
+  el.cmd.disabled = !link.connected || !!replay;
+  el.btnSend.disabled = !link.connected || !!replay;
+  el.ctrlMode.textContent = replay ? "回放" : "BLE 实时";
+
+  let note = "";
+  let cls = "";
+  if (replay) {
+    note = "回放模式：离线复现，控制已禁用。";
+  } else if (!link.connected) {
+    note = "未连接：点击左上「连接设备」扫描 EasyPicker-*。";
+  } else if (!status) {
+    note = "已连接，等待遥测帧…";
+    cls = "warn";
+  } else if (faulted) {
+    note = `故障态：${FAULT_NAMES[status.fault] ?? "0x" + status.fault.toString(16)}。先 !STOP 再 !START 清除。`;
+    cls = "err";
+  } else if (moving) {
+    note = "运动中：等待本次运动完成（或 !STOP 中止）。";
+    cls = "warn";
+  } else if (block !== 0) {
+    note = `阻塞：${BLOCK_NAMES[block] ?? block}。${block === 5 ? "需先执行 !FOC / !CAL 完成标定。" : ""}`;
+    cls = "warn";
+  } else if (busLow) {
+    note = "母线 < 10 V：!FOC / !CAL 已置灰（运动需 ≥ 17 V）。";
+    cls = "warn";
+  } else if (!calibrated) {
+    note = "未完全标定：先执行 !FOC / !CAL。";
+    cls = "warn";
+  } else if (bridgeOff) {
+    note = "驱动桥已断开：先发送 !START 使能后再控制。";
+    cls = "warn";
+  } else {
+    note = `就绪 · 遥测 ${telemetry.sync?.streamHz ?? "—"} Hz · 母线 ${status.busV.toFixed(1)} V`;
+  }
+  el.ctrlNote.textContent = note;
+  el.ctrlNote.className = `ctrl-note ${cls}`;
+}
+
+function tick(): void {
+  const now = performance.now();
+  let staleNow = false;
+  let badge = "";
+  if (replay) {
+    staleNow = false;
+  } else if (link.connected) {
+    const statusStale = telemetry.lastStatusTs === 0 || now - telemetry.lastStatusTs > 300;
+    const syncStale = telemetry.lastSyncTs !== 0 && now - telemetry.lastSyncTs > 2000;
+    staleNow = statusStale || syncStale;
+    if (staleNow) badge = telemetry.lastStatusTs === 0 ? "等待遥测数据…" : "遥测中断 · 画面冻结";
+  } else {
+    staleNow = true;
+  }
+  stale = staleNow;
+  el.viewport.classList.toggle("stale", link.connected && staleNow && !replay);
+  el.viewport.classList.toggle("disconnected", !link.connected && !replay);
+  if (badge) {
+    el.staleBadge.textContent = badge;
+    el.staleBadge.classList.remove("hidden");
+    el.staleBadge.classList.toggle("warn", telemetry.lastStatusTs === 0);
+  } else {
+    el.staleBadge.classList.add("hidden");
+  }
+  updateControlState();
+}
+
+// ---------------------------------------------------------------- playback
+
+function parseRecFile(text: string): RecLine[] {
+  const lines: RecLine[] = [];
+  for (const raw of text.split(/\r?\n/)) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    try {
+      const obj = JSON.parse(trimmed) as Partial<RecLine>;
+      if (typeof obj.t !== "number" || typeof obj.k !== "string") continue;
+      if (obj.k === "telem" || obj.k === "reply") {
+        if (typeof obj.d === "string") lines.push({ t: obj.t, k: obj.k, d: obj.d });
+      } else if (obj.k === "cmd") {
+        if (typeof obj.s === "string") lines.push({ t: obj.t, k: "cmd", s: obj.s });
+      }
+    } catch {
+      /* skip malformed line */
+    }
+  }
+  lines.sort((a, b) => a.t - b.t);
+  return lines;
+}
+
+function applyReplayLine(line: RecLine): void {
+  if (line.k === "telem" && line.d) {
+    feedTelemetryHex(line.d, line.t);
+  } else if (line.k === "reply" && line.d) {
+    handleReplyChunk(line.d, line.t);
+  } else if (line.k === "cmd" && line.s) {
+    logLine("tx", line.s, line.t);
+  }
+}
+
+function scheduleNextReplay(): void {
+  if (!replay) return;
+  const r = replay;
+  if (r.idx >= r.lines.length) {
+    finishReplay();
+    return;
+  }
+  const line = r.lines[r.idx]!;
+  const due = r.startedAt + (line.t - r.baseT) / r.speed;
+  const delay = Math.max(0, due - performance.now());
+  r.timer = window.setTimeout(() => {
+    if (!replay || replay !== r) return;
+    r.timer = null;
+    r.idx += 1;
+    applyReplayLine(line);
+    if (r.idx >= r.lines.length) finishReplay();
+    else scheduleNextReplay();
+  }, delay);
+}
+
+function startReplay(lines: RecLine[], name: string, speed: number): void {
+  if (link.connected) {
+    toast("请先断开 BLE 再回放");
+    return;
+  }
+  stopReplay(false);
+  if (lines.length === 0) {
+    toast("文件中没有可回放的数据");
+    return;
+  }
+  resetTelemetryState();
+  replay = { lines, idx: 0, baseT: lines[0]!.t, speed, startedAt: performance.now(), timer: null, name };
+  el.replayBadge.classList.remove("hidden");
+  el.replaySpeed.textContent = `${speed}×`;
+  el.btnPlay.textContent = "停止回放";
+  el.btnRecord.disabled = true;
+  logLine("sys", `开始回放 ${name} · ${lines.length} 行 · ${speed}×`);
+  scheduleNextReplay();
+}
+
+function finishReplay(): void {
+  if (!replay) return;
+  logLine("sys", "回放结束");
+  stopReplay(false);
+}
+
+function stopReplay(showLog: boolean): void {
+  if (!replay) return;
+  if (replay.timer !== null) clearTimeout(replay.timer);
+  replay = null;
+  el.replayBadge.classList.add("hidden");
+  el.btnPlay.textContent = "回放…";
+  el.btnRecord.disabled = false;
+  if (showLog) {
+    logLine("sys", "已停止回放");
+    resetTelemetryState();
+  }
+  updateConnUI();
+  updateControlState();
+}
+
+function changeReplaySpeed(speed: number): void {
+  if (!replay) return;
+  const r = replay;
+  const target = r.lines[Math.min(r.idx, r.lines.length - 1)]!;
+  const mediaT = target.t - r.baseT;
+  r.speed = speed;
+  r.startedAt = performance.now() - mediaT / speed;
+  if (r.timer !== null) clearTimeout(r.timer);
+  r.timer = null;
+  el.replaySpeed.textContent = `${speed}×`;
+  scheduleNextReplay();
+}
+
+// ---------------------------------------------------------------- dialogs
+
+async function runScan(): Promise<void> {
+  el.devList.innerHTML = "";
+  el.scanStatus.textContent = "扫描中…（约 4 秒）";
+  el.btnRescan.disabled = true;
+  try {
+    const devices = await bridge.scan();
+    renderDevices(devices);
+  } catch (e) {
+    el.scanStatus.textContent = `扫描失败：${String(e)}`;
+    logLine("err", `扫描失败：${String(e)}`);
+    el.devList.innerHTML = `<div class="dev-empty">请确认 Windows 蓝牙已开启</div>`;
+  } finally {
+    el.btnRescan.disabled = false;
+  }
+}
+
+function renderDevices(devices: DeviceInfo[]): void {
+  el.devList.innerHTML = "";
+  const sorted = [...devices].sort((a, b) => (b.rssi ?? -127) - (a.rssi ?? -127));
+  if (sorted.length === 0) {
+    el.scanStatus.textContent = "未发现 EasyPicker-* 设备（确认板子已上电并广播）";
+    el.devList.innerHTML = `<div class="dev-empty">未发现设备</div>`;
+    return;
+  }
+  el.scanStatus.textContent = `发现 ${sorted.length} 个设备`;
+  for (const device of sorted) {
+    const item = document.createElement("div");
+    item.className = "dev-item";
+    const left = document.createElement("div");
+    const n = document.createElement("div");
+    n.className = "n";
+    n.textContent = device.name;
+    const a = document.createElement("div");
+    a.className = "a";
+    a.textContent = device.address;
+    left.append(n, a);
+    const r = document.createElement("div");
+    r.className = "r";
+    r.textContent = device.rssi !== null ? `${device.rssi} dBm` : "—";
+    item.append(left, r);
+    item.addEventListener("click", () => {
+      el.dlgConnect.close();
+      link.rssi = device.rssi;
+      void connectTo(device.address, device.name, false);
+    });
+    el.devList.appendChild(item);
+  }
+}
+
+// ---------------------------------------------------------------- wires
+
+async function boot(): Promise<void> {
+  try {
+    chart = new StripChart(el.chart);
+  } catch (e) {
+    logLine("err", `曲线初始化失败：${String(e)}`);
+  }
+  try {
+    twin = await createTwin(el.twinHost);
+    el.twinLoading.classList.add("hidden");
+  } catch (e) {
+    el.twinLoading.textContent = `3D 模型加载失败：${String(e)}`;
+    el.twinLoading.classList.add("error");
+    logLine("err", `3D 模型加载失败：${String(e)}`);
+  }
+  resetTelemetryState();
+  updateConnUI();
+  updateControlState();
+  tick();
+  setInterval(tick, 100);
+
+  logLine("sys", "EasyPicker Twin v0.1.0 就绪 · 协议 proto=1");
+  if (!bridge.isTauri) {
+    logLine("sys", "当前为浏览器预览模式：BLE / 保存录制不可用。");
+  }
+
+  await bridge.onEvent(handleBleEvent);
+
+  // UI events ------------------------------------------------------------
+  el.btnConnect.addEventListener("click", () => {
+    if (link.connected || link.connecting) {
+      if (replay) stopReplay(true);
+      void manualDisconnect();
+      return;
+    }
+    el.optAutoConn.checked = link.autoReconnect;
+    el.dlgConnect.showModal();
+    void runScan();
+  });
+  el.btnRescan.addEventListener("click", () => void runScan());
+  el.optAutoConn.addEventListener("change", () => {
+    link.autoReconnect = el.optAutoConn.checked;
+  });
+
+  for (const closeBtn of document.querySelectorAll<HTMLButtonElement>(".dlg-close")) {
+    closeBtn.addEventListener("click", () => {
+      const target = closeBtn.dataset.close;
+      if (target) (document.getElementById(target) as HTMLDialogElement | null)?.close();
+    });
+  }
+
+  el.btnStop.addEventListener("click", () => void sendCmd("!STOP"));
+  el.cmd.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      void sendCmd(el.cmd.value);
+      el.cmd.value = "";
+    }
+  });
+  el.btnSend.addEventListener("click", () => {
+    void sendCmd(el.cmd.value);
+    el.cmd.value = "";
+  });
+
+  el.btnGrip.addEventListener("click", () => {
+    void sendCmd("#GRIP");
+  });
+  el.btnRelease.addEventListener("click", () => void sendCmd("#RELEASE"));
+  el.btnStart.addEventListener("click", () => void sendCmd("!START"));
+  el.btnMove.addEventListener("click", () => {
+    const pos = Number(el.mvPos.value);
+    if (!Number.isFinite(pos)) {
+      toast("请输入目标开度 %");
+      return;
+    }
+    const parts: string[] = [String(Math.max(0, Math.min(100, pos)))];
+    const forceText = el.mvForce.value.trim();
+    const speedText = el.mvSpeed.value.trim();
+    if (forceText !== "" && Number.isFinite(Number(forceText))) parts.push(forceText);
+    else if (speedText !== "" && Number.isFinite(Number(speedText))) parts.push("");
+    if (speedText !== "" && Number.isFinite(Number(speedText))) parts.push(speedText);
+    void sendCmd(`>${parts.join(",")}`);
+  });
+  el.btnFoc.addEventListener("click", () => {
+    confirmDialog(
+      "重跑电角度零点 !FOC",
+      "夹爪电机将上电并扫过电角度（约 1–2 秒），请保持手部与异物远离夹爪。完成后驱动桥保持断开，需再发 !START。确认执行？",
+      () => void sendCmd("!FOC"),
+    );
+  });
+  el.btnCal.addEventListener("click", () => {
+    confirmDialog(
+      "行程标定 !CAL",
+      "夹爪将先电角度扫掠，再向闭合端与张开端双向回零（全程约数秒，力度 0.45 A / 0.8 rad/s）。请确保行程内无遮挡。确认执行？",
+      () => void sendCmd("!CAL"),
+    );
+  });
+
+  el.btnRef.addEventListener("click", () => {
+    refQuat = null;
+    twin?.setReference();
+    logLine("sys", "参考姿态已更新（相对倾角归零）");
+  });
+  el.btnView.addEventListener("click", () => twin?.resetView());
+
+  el.btnRecord.addEventListener("click", () => toggleRecord());
+  el.btnPlay.addEventListener("click", () => {
+    if (replay) {
+      stopReplay(true);
+      return;
+    }
+    pendingReplay = null;
+    el.replayFileName.textContent = "未选择文件";
+    el.replayStart.disabled = true;
+    el.dlgReplay.showModal();
+  });
+  el.replayPick.addEventListener("click", () => el.fileReplay.click());
+  el.fileReplay.addEventListener("change", async () => {
+    const file = el.fileReplay.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const lines = parseRecFile(text);
+      pendingReplay = { lines, name: file.name };
+      el.replayFileName.textContent = `${file.name} · ${lines.length} 行`;
+      el.replayStart.disabled = lines.length === 0;
+    } catch (e) {
+      el.replayFileName.textContent = `读取失败：${String(e)}`;
+      el.replayStart.disabled = true;
+    }
+    el.fileReplay.value = "";
+  });
+  el.replayStart.addEventListener("click", () => {
+    if (!pendingReplay) return;
+    const speed = Number(el.replaySpeedSel.value) || 1;
+    const pending = pendingReplay;
+    el.dlgReplay.close();
+    startReplay(pending.lines, pending.name, speed);
+  });
+  el.replayCancel.addEventListener("click", () => el.dlgReplay.close());
+  el.replaySpeedSel.addEventListener("change", () => {});
+  el.replayBadge.addEventListener("click", () => {
+    if (!replay) return;
+    const order = [0.5, 1, 2, 4];
+    const next = order[(order.indexOf(replay.speed) + 1) % order.length]!;
+    changeReplaySpeed(next);
+    el.replaySpeedSel.value = String(next);
+  });
+
+  el.confirmCancel.addEventListener("click", () => el.dlgConfirm.close());
+  el.viewport.addEventListener("dblclick", () => twin?.resetView());
+
+  // Attempt to reconnect to the remembered device.
+  try {
+    const savedRaw = localStorage.getItem(LAST_KEY);
+    const auto = localStorage.getItem(AUTO_KEY) !== "0";
+    link.autoReconnect = auto;
+    if (bridge.isTauri && savedRaw && auto) {
+      const saved = JSON.parse(savedRaw) as { address?: string; name?: string; rssi?: number | null };
+      if (saved.address) {
+        link.rssi = saved.rssi ?? null;
+        logLine("sys", `尝试自动连接上次设备 ${saved.name ?? saved.address} …`);
+        void connectTo(saved.address, saved.name, false);
+      }
+    }
+  } catch {
+    /* ignore corrupt preferences */
+  }
+}
+
+void boot();
