@@ -50,9 +50,13 @@
 | `!STOP` | 停掉当前任务、松开保持、断桥，`state=disabled`（不保存目标） | `Stopped ok` |
 | `!DISABLE` | 同 `!STOP` | `Disabled ok` |
 | `!CAL`（别名 `!CALIBRATE` / `!HOME`） | 一体化标定：电角度零点未就绪时先跑 `initFOC()`（约 1–2 s），再双向回零标定行程，成功后写 NVS；母线只需 ≥ 10 V（运动期仍按 17 V 判定） | 先回 `ok calibrating travel`（缺零点时先回一行 `foc: sweeping electrical zero, keep the ring clear`）；完成后异步回 `Homed ok <span> <open> <closed>`；失败回 `error foc failed: ...`（`bus x.x V < 10 V` / `fault, ...` / `current sense align` / `driver fault` / `overtemperature` / `encoder`）、`error home travel <span>` / `error home timeout` / `error home overcurrent` / `error busy` / `error fault, send !START to clear` |
-| `!FOC` | 只重跑 `initFOC()` 重测电角度零点，不动行程标定；**每次都实际重跑**，不管零点是否已有效；失败或启动前先擦除旧零点记录，成功后写入并保持桥断开（需 `!START`） | `ok electrical zero set`；失败 `error foc failed: ...`（见上，母线门槛同为 10 V）/ `error busy`（运动过程中）/ `error foc failed: fault, send !STOP then !START`（故障态） |
+| `!FOC` | 只重跑 `initFOC()` 重测电角度零点，不动行程标定；**每次都实际重跑**，不管零点是否已有效；失败或启动前先擦除旧零点记录，成功后写入并保持桥断开（需 `!START`） | `ok electrical zero set`；失败 `error foc failed: ...`（见上，母线门槛同为 10 V）/ `error busy`（运动过程中）/ `error foc failed: fault, send !STOP then !START`（故障态）；被 `!STOP`/`!DISABLE` 中止 `error foc aborted`（零点不保存，需重跑 `!FOC`） |
+| `!UNLOCK <pin>` | 解锁**当前通道**（6 位数字 PIN）；仅对 BLE 等受限通道有意义，串口永远解锁，回 `ok unlocked` | `ok unlocked` / `error bad pin` / `error locked out`（连续错 5 次后锁 10 s，期间正确 PIN 也回 locked out） |
+| `!LOCK` | 重新锁定当前通道（串口不受影响，仍回 `ok locked`） | `ok locked` |
 
 运动类命令（`>`、`#GRIP`、`#RELEASE`）自身会尝试使能，不一定需要先 `!START`；但如果过不了就绪判定会被拒绝。
+
+**中断（`!STOP` / `!DISABLE`）**：生产者入队 `!STOP` / `!DISABLE` 时同时置 `abortRequested`，正在阻塞执行的命令会尽快退出：`X` 录制循环 ≤ 10 ms；`!FOC` 的电流采样阶段 ≤ 20 ms；`!CAL` 的回零在 `pickerTask` 异步推进，`!STOP` 被消费后立即停；只有 SimpleFOC 的 `initFOC()` 扫掠本身不可抢占，`!FOC` 期间 `!STOP` 会让零点不保存并在扫掠结束（约 2–3 s）后回 `error foc aborted`，紧接着执行 `Stopped ok`（`!CAL` 的 FOC 阶段同样回 `error foc aborted`）。`X` 被中止时 `xstep begin` 行带 ` aborted=1`，只转储已录样本。
 
 ---
 
@@ -103,8 +107,8 @@
 | `#SAVE` | 整套夹爪配置写 NVS，`Saved ok` / `error save failed`（不含 `led*` 四个键，它们各自立即落盘） |
 | `#RESET` | 夹爪参数恢复默认（含标定字段，随后回到未标定阻塞态；仅 RAM，不自动落盘），`Reset ok` |
 | `#NODE` | `ok node=<N>`（配置字段；`#CAN` 里的 `node=` 才是 TWAI 实际节点号） |
-| `#INFO` | `ok proto=1 fw=<版本> name=<BLE 广播名> mac=<BT MAC> imu=<0\|1> stream=<hz>` |
-| `#STREAM [hz]` | 无参查询遥测流频率 `ok stream=<hz>`；带参设置，`0` 停发，`5-50` 有效，`error stream range` 越界；默认 20 |
+| `#INFO` | `ok proto=1 fw=<版本> name=<BLE 广播名> mac=<BT MAC> imu=<0\|1> stream=<hz> lock=<0\|1>`（`lock=1` 表示当前通道处于锁定态，BLE 新连接默认 1；串口恒为 0） |
+| `#STREAM [hz]` | 无参查询遥测流频率 `ok stream=<hz>`（锁定态也允许）；带参设置需通道已解锁，`0` 停发，`5-50` 有效，`error stream range` 越界；默认 20 |
 | `#CAN` | `ok can run=<0\|1> busoff=<0\|1> node=<N> rx=<..> tx=<..> err=<..> rej=<..> short=<..>` |
 | `#CAN <id>` | 切节点号（1–15）并立即重启 TWAI；`ok can restarted`，越界 `error node out of range` |
 | `#LED`（参数不足 3 个） | 灯环状态：`ok leds=<N> peak=<..> ma=<..> off=<..> rev=<0\|1> mode=<..> reason=<..> manual=<0\|1>` |
@@ -186,6 +190,10 @@
 
 ## 7. 运行期行为摘要
 
+- **通道锁定与 PIN**：BLE 连接默认锁定，断连/重连/`!LOCK` 都重新锁定；串口是信任根、永不锁定。6 位 PIN 首次启动由随机数生成并存入 NVS（命名空间 `picker_sec`，键 `pin`），之后每次启动从 NVS 读取，并在串口启动日志打印：`picker_link: BLE PIN <6 位> (generated|stored; serial is the trust root)`。`#RESET` 只恢复夹爪参数，不会清除 PIN。
+- **锁定态能力门**（仅 BLE 等非串口通道生效，未解锁时统一回 `error locked`）：只读查询放行——`#STATUS #GETPOS/#POS #FORCE #CONFIG #NODE #IMU #IMUREG #TAP #TEMP #INFO`，以及无参的 `#PARAM` / `#CAN` / `#LED` / `#STREAM`；安全指令放行——`!STOP !DISABLE !UNLOCK !LOCK`；其余一律拦截：运动（`!START`、`>P`、`#GRIP`、`#RELEASE`）、标定（`!FOC`、`!CAL`）、配置（带参 `#PARAM`/`#CAN`/`#LED`/`#STREAM`、`#SAVE`、`#RESET`）。未知关键词在锁定态仍回原来的 `error unknown control/query`。
+- **解锁限速**：同一通道连续 5 次 `!UNLOCK` 失败后锁 10 s（`error locked out`），期间正确 PIN 也拒绝；成功后失败计数清零。
+- **通道限速**：非串口通道（BLE）的安全指令之外，每 1 s 窗口最多 40 条入队，超出回 `error busy rate limit`（不进入队列）；`!STOP`/`!DISABLE`/`!UNLOCK`/`!LOCK` 不受限；串口不限速。队列（16 深）满仍回 `error busy queue full`。
 - **空闲端点停泊**：到达行程端点（目标距两端 max(1°, 5% 行程) 内）400 ms 后断使能，位置仍由编码器监视；偏离超过 1.2° 持续 50 ms 自动重新上电拉回。若被齿条弹醒立刻唤醒，则放弃停泊改为持续通电保持。
 - **空闲中段保持**：限流 0.08 A，目标冻结；被外力推离超过 1.5° 抬限流到 1.0 A（受 `maxcur` 钳位）拉回，拉不动会退避重试。
 - **过温降额**：55 °C 起线性降额，80 °C 降到 35%，85 °C 置故障 `0x08` 并断桥。
@@ -208,8 +216,8 @@ NimBLE 外设，单连接；广播名 `EasyPicker-<BT MAC 后 3 字节 hex>`（�
 | `telemetry` | `7b1e2808-0004-4a11-8c3e-7069636b6572` | Notify | 二进制遥测帧，状态 / 姿态各 `#STREAM` Hz，同步 1 Hz（见第 9 节） |
 | `info` | `7b1e2808-0005-4a11-8c3e-7069636b6572` | Read | `name=<广播名> mac=<BT MAC>` |
 
-- 指令集与串口完全一致；BLE 上只接受 `!` / `#` / `>` 三类，调试命令等其它行回 `error syntax`。
-- 超长（≥ 64 字节）回 `error line too long`；队列已满（16 深）回 `error busy queue full`；关闭 notify 订阅期间产生的同步回复直接丢弃。
+- 指令集与串口完全一致，但通道默认锁定：连接后先 `!UNLOCK <pin>` 才能运动/标定/改配（见第 7 节能力门）。BLE 上只接受 `!` / `#` / `>` 三类，调试命令等其它行回 `error syntax`。
+- 超长（≥ 64 字节）回 `error line too long`；队列已满（16 深）回 `error busy queue full`；超过通道限速（40 条/s）回 `error busy rate limit`；关闭 notify 订阅期间产生的同步回复直接丢弃。
 - 回复路由：同步回复（`ok ...` / `error ...`）只发回发起该指令的通道；异步事件（`ok pos ...`、`Homed ok ...` 等）广播到所有已注册通道（串口 + BLE）。串口的 `ESP_LOG` 日志不上 BLE。
 - 串口与 BLE 可同时发送，全部进入同一条命令队列串行执行。
 

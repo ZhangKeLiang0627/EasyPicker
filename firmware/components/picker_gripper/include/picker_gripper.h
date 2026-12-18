@@ -60,6 +60,7 @@ namespace picker
             notTracking,
             storeFailed,
             unsupported,
+            aborted,
         };
 
         typedef void (*ReplySink)(const char* _line);

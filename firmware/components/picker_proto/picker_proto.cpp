@@ -119,6 +119,9 @@ namespace picker
                     case gripper::FocResult::storeFailed:
                         respond("error foc failed: zero record save");
                         break;
+                    case gripper::FocResult::aborted:
+                        respond("error foc aborted");
+                        break;
                     case gripper::FocResult::unsupported:
                     default:
                         respond("error foc failed");
@@ -138,15 +141,30 @@ namespace picker
                     respond("error busy");
                     return;
                 }
+                if (link::abortRequested())
+                {
+                    respond("error aborted");
+                    return;
+                }
                 if (!gripper::isFocReady())
                 {
                     respond("foc: sweeping electrical zero, keep the ring clear");
                     const gripper::FocResult foc = gripper::runFocCalibration();
+                    if (foc == gripper::FocResult::aborted)
+                    {
+                        respond("error foc aborted");
+                        return;
+                    }
                     if (foc != gripper::FocResult::ok)
                     {
                         respondFocFailure(foc);
                         return;
                     }
+                }
+                if (link::abortRequested())
+                {
+                    respond("error aborted");
+                    return;
                 }
                 const gripper::MotionResult result = gripper::calibrate();
                 if (result == gripper::MotionResult::accepted)
@@ -157,8 +175,109 @@ namespace picker
                 respondRejected();
             }
 
-            void handleControl(const char* _keyword)
+            bool readPin(const char* _text, uint32_t& _pin)
             {
+                const char* cursor = skipSeparators(_text);
+                uint32_t value = 0;
+                size_t digits = 0;
+                while (*cursor >= '0' && *cursor <= '9')
+                {
+                    if (digits >= 6)
+                    {
+                        return false;
+                    }
+                    value = value * 10u + static_cast<uint32_t>(*cursor - '0');
+                    ++digits;
+                    ++cursor;
+                }
+                while (*cursor == ' ' || *cursor == '\t' || *cursor == ',')
+                {
+                    ++cursor;
+                }
+                if (digits != 6 || *cursor != '\0')
+                {
+                    return false;
+                }
+                _pin = value;
+                return true;
+            }
+
+            bool hasArguments(const char* _args)
+            {
+                return *skipSeparators(_args) != '\0';
+            }
+
+            bool controlAllowedWhenLocked(const char* _keyword)
+            {
+                // Safety commands are never blocked by the lock; unknown keywords fall
+                // through so the normal "unknown control" reply still shows up.
+                if (strcmp(_keyword, "START") == 0 || strcmp(_keyword, "CAL") == 0 ||
+                    strcmp(_keyword, "FOC") == 0)
+                {
+                    return false;
+                }
+                return true;
+            }
+
+            bool queryAllowedWhenLocked(const char* _keyword, const char* _args)
+            {
+                if (strcmp(_keyword, "STATUS") == 0 || strcmp(_keyword, "INFO") == 0 ||
+                    strcmp(_keyword, "NODE") == 0 || strcmp(_keyword, "IMU") == 0 ||
+                    strcmp(_keyword, "IMUREG") == 0 || strcmp(_keyword, "TEMP") == 0 ||
+                    strcmp(_keyword, "TAP") == 0 || strcmp(_keyword, "GETPOS") == 0 ||
+                    strcmp(_keyword, "POS") == 0 || strcmp(_keyword, "FORCE") == 0 ||
+                    strcmp(_keyword, "CONFIG") == 0)
+                {
+                    return true;
+                }
+                if (strcmp(_keyword, "PARAM") == 0 || strcmp(_keyword, "CAN") == 0 ||
+                    strcmp(_keyword, "LED") == 0 || strcmp(_keyword, "STREAM") == 0)
+                {
+                    // Bare queries are read-only; any argument changes state and needs unlock.
+                    return !hasArguments(_args);
+                }
+                if (strcmp(_keyword, "GRIP") == 0 || strcmp(_keyword, "RELEASE") == 0 ||
+                    strcmp(_keyword, "SAVE") == 0 || strcmp(_keyword, "RESET") == 0)
+                {
+                    return false;
+                }
+                return true;
+            }
+
+            void handleControl(const link::Command& _command)
+            {
+                const char* _keyword = _command.keyword;
+                char parsedKeyword[kKeywordMax];
+                const size_t consumed = readKeyword(_command.line, parsedKeyword, sizeof(parsedKeyword));
+                const char* _args = _command.line + consumed;
+                if (strcmp(_keyword, "UNLOCK") == 0)
+                {
+                    uint32_t pin = 0;
+                    if (!readPin(_args, pin))
+                    {
+                        pin = 1000000u; // can never match a 6-digit PIN; counts as a failure
+                    }
+                    const link::UnlockResult result = link::unlock(_command.source, pin);
+                    if (result == link::UnlockResult::ok)
+                    {
+                        respond("ok unlocked");
+                    }
+                    else if (result == link::UnlockResult::lockedOut)
+                    {
+                        respond("error locked out");
+                    }
+                    else
+                    {
+                        respond("error bad pin");
+                    }
+                    return;
+                }
+                if (strcmp(_keyword, "LOCK") == 0)
+                {
+                    link::lock(_command.source);
+                    respond("ok locked");
+                    return;
+                }
                 if (strcmp(_keyword, "START") == 0)
                 {
                     if (gripper::start())
@@ -187,10 +306,20 @@ namespace picker
                 }
                 if (strcmp(_keyword, "FOC") == 0)
                 {
+                    if (link::abortRequested())
+                    {
+                        respond("error foc aborted");
+                        return;
+                    }
                     const gripper::FocResult result = gripper::runFocCalibration();
                     if (result == gripper::FocResult::ok)
                     {
                         respond("ok electrical zero set");
+                        return;
+                    }
+                    if (result == gripper::FocResult::aborted)
+                    {
+                        respond("error foc aborted");
                         return;
                     }
                     respondFocFailure(result);
@@ -299,7 +428,7 @@ namespace picker
                 respond("error busy");
             }
 
-            void handleQuery(const char* _keyword, const char* _args)
+            void handleQuery(link::Source _source, const char* _keyword, const char* _args)
             {
                 if (strcmp(_keyword, "STATUS") == 0)
                 {
@@ -312,11 +441,12 @@ namespace picker
                     ble::formatInfo(bleInfo, sizeof(bleInfo));
                     const esp_app_desc_t* desc = esp_app_get_description();
                     char line[kReplyMax];
-                    snprintf(line, sizeof(line), "ok proto=1 fw=%s %s imu=%u stream=%u",
+                    snprintf(line, sizeof(line), "ok proto=1 fw=%s %s imu=%u stream=%u lock=%u",
                              desc != nullptr ? desc->version : "unknown",
                              bleInfo,
                              imu::isPresent() ? 1u : 0u,
-                             static_cast<unsigned>(ble::streamHz()));
+                             static_cast<unsigned>(ble::streamHz()),
+                             link::isLocked(_source) ? 1u : 0u);
                     respond(line);
                     return;
                 }
@@ -597,19 +727,36 @@ namespace picker
 
         void execute(const link::Command& _command)
         {
+            const bool locked = link::isLocked(_command.source);
             switch (_command.kind)
             {
                 case link::Kind::control:
-                    handleControl(_command.keyword);
+                    if (locked && !controlAllowedWhenLocked(_command.keyword))
+                    {
+                        respond("error locked");
+                        break;
+                    }
+                    handleControl(_command);
                     break;
                 case link::Kind::query:
                 {
                     char keyword[kKeywordMax];
                     const size_t consumed = readKeyword(_command.line, keyword, sizeof(keyword));
-                    handleQuery(keyword, _command.line + consumed);
+                    const char* args = _command.line + consumed;
+                    if (locked && !queryAllowedWhenLocked(keyword, args))
+                    {
+                        respond("error locked");
+                        break;
+                    }
+                    handleQuery(_command.source, keyword, args);
                     break;
                 }
                 case link::Kind::motion:
+                    if (locked)
+                    {
+                        respond("error locked");
+                        break;
+                    }
                     handleMotion(_command.line + 1);
                     break;
                 default:

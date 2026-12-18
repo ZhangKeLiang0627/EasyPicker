@@ -8,8 +8,10 @@ namespace picker
     namespace ble
     {
         using LineHandler = void (*)(const char* _line);
+        using ConnectionHandler = void (*)(bool _connected);
 
         bool begin(LineHandler _onLine);
+        void setConnectionHandler(ConnectionHandler _handler);
         const char* name();
         void sendReply(const char* _line);
         size_t formatInfo(char* _buffer, size_t _size);

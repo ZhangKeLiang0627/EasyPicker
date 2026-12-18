@@ -546,10 +546,11 @@ namespace
                 targetValue = stepTargetDeg * 0.0174532925f;
 
                 const int64_t deadlineUs = stepStartUs + 6000000LL;
-                while (stepActive && esp_timer_get_time() < deadlineUs)
+                while (stepActive && esp_timer_get_time() < deadlineUs && !picker::link::abortRequested())
                 {
                     vTaskDelay(pdMS_TO_TICKS(10));
                 }
+                const bool stepAborted = stepActive && picker::link::abortRequested();
                 stepActive = false;
 
                 // Park the bridge again; the next !START re-owns the gripper.
@@ -603,8 +604,9 @@ namespace
                     }
                 }
 
-                printf("xstep begin: n=%u total=%.0fms decim=%d delta=%.2fdeg cap=%.2fA vel=%.2frad/s\n",
-                       static_cast<unsigned>(n), totalMs, decim, deltaDeg, capA, velRate);
+                printf("xstep begin: n=%u total=%.0fms decim=%d delta=%.2fdeg cap=%.2fA vel=%.2frad/s%s\n",
+                       static_cast<unsigned>(n), totalMs, decim, deltaDeg, capA, velRate,
+                       stepAborted ? " aborted=1" : "");
                 printf("xstep cols: t_ms angle_cdeg vel_mrads iq_ma target_cdeg\n");
                 for (uint16_t i = 0; i < n; ++i)
                 {
@@ -1542,12 +1544,27 @@ namespace
                               float& _currentB)
     {
         driver.setPwm(_phaseAVolts, _phaseBVolts, _phaseCVolts);
-        vTaskDelay(pdMS_TO_TICKS(_settleMs));
+        for (uint32_t waited = 0; waited < _settleMs;)
+        {
+            if (picker::link::abortRequested())
+            {
+                driver.setPwm(0.0f, 0.0f, 0.0f);
+                return false;
+            }
+            const uint32_t step = (_settleMs - waited > 20) ? 20 : (_settleMs - waited);
+            vTaskDelay(pdMS_TO_TICKS(step));
+            waited += step;
+        }
         float sumA = 0.0f;
         float sumB = 0.0f;
         int count = 0;
         for (int i = 0; i < 24; ++i)
         {
+            if (picker::link::abortRequested())
+            {
+                driver.setPwm(0.0f, 0.0f, 0.0f);
+                return false;
+            }
             const PhaseCurrent_s sample = currentSense.getPhaseCurrents();
             if (!std::isfinite(sample.a) || !std::isfinite(sample.b))
             {
@@ -1579,6 +1596,10 @@ namespace
             currentSense.skip_align = true;
             return FocResult::ok;
         }
+        if (picker::link::abortRequested())
+        {
+            return FocResult::aborted;
+        }
 
         const int savedPinA = currentSense.pinA;
         const int savedPinB = currentSense.pinB;
@@ -1604,6 +1625,11 @@ namespace
         bool ok = sampleDrivenCurrents(kCurrentSenseProbeVolts, 0.0f, 0.0f, 500,
                                        phaseACurrentA, phaseACurrentB);
         pickerDisableMotor();
+        if (picker::link::abortRequested())
+        {
+            restore();
+            return FocResult::aborted;
+        }
         const float absPhaseA = fabsf(phaseACurrentA);
         const float absPhaseB = fabsf(phaseACurrentB);
         const float peakPhaseA = fmaxf(absPhaseA, absPhaseB);
@@ -1635,6 +1661,11 @@ namespace
             currentSense.gain_a = -currentSense.gain_a;
         }
 
+        if (picker::link::abortRequested())
+        {
+            restore();
+            return FocResult::aborted;
+        }
         pickerEnableMotor();
         vTaskDelay(pdMS_TO_TICKS(20));
         float phaseBCurrentA = 0.0f;
@@ -1642,6 +1673,11 @@ namespace
         ok = sampleDrivenCurrents(0.0f, kCurrentSenseProbeVolts, 0.0f, 500,
                                   phaseBCurrentA, phaseBCurrentB);
         pickerDisableMotor();
+        if (picker::link::abortRequested())
+        {
+            restore();
+            return FocResult::aborted;
+        }
         const float absPhaseBDriven = fabsf(phaseBCurrentB);
         const float absPhaseAOther = fabsf(phaseBCurrentA);
         const float peakPhaseB = fmaxf(absPhaseBDriven, absPhaseAOther);
@@ -1716,6 +1752,10 @@ namespace
             ESP_LOGW(kTag, "foc calibration refused: bus=%.1f V", static_cast<double>(bus));
             return FocResult::noSupply;
         }
+        if (picker::link::abortRequested())
+        {
+            return FocResult::aborted;
+        }
 
         loopPaused = true;
         vTaskDelay(pdMS_TO_TICKS(20));
@@ -1728,14 +1768,22 @@ namespace
         motor.sensor_direction = Direction::UNKNOWN;
 
         FocResult result = ensureCurrentSenseAligned();
+        if (result == FocResult::ok && picker::link::abortRequested())
+        {
+            result = FocResult::aborted;
+        }
         if (result == FocResult::ok)
         {
             pickerEnableMotor();
             const int initResult = motor.initFOC();
             pickerDisableMotor();
-            if (initResult != 1 ||
-                motor.zero_electric_angle == NOT_SET ||
-                motor.sensor_direction == Direction::UNKNOWN)
+            if (picker::link::abortRequested())
+            {
+                result = FocResult::aborted;
+            }
+            else if (initResult != 1 ||
+                     motor.zero_electric_angle == NOT_SET ||
+                     motor.sensor_direction == Direction::UNKNOWN)
             {
                 result = FocResult::notTracking;
             }
@@ -2124,6 +2172,14 @@ namespace
         picker::ble::sendReply(_line);
     }
 
+    void pickerBleConnection(bool _connected)
+    {
+        // Locking is fail-closed: every new link starts locked and dropping the link
+        // locks it again, so an unlocked session never outlives its connection.
+        (void)_connected;
+        picker::link::setLocked(picker::link::Source::ble, true);
+    }
+
     void pickerBleLine(const char* _line)
     {
         if (_line == nullptr)
@@ -2142,9 +2198,14 @@ namespace
             picker::ble::sendReply("error syntax");
             return;
         }
-        if (!picker::link::submit(command))
+        const picker::link::SubmitResult submitted = picker::link::submit(command);
+        if (submitted == picker::link::SubmitResult::full)
         {
             picker::ble::sendReply("error busy queue full");
+        }
+        else if (submitted == picker::link::SubmitResult::rateLimited)
+        {
+            picker::ble::sendReply("error busy rate limit");
         }
     }
 
@@ -2179,9 +2240,14 @@ namespace
                         picker::link::Command command;
                         if (picker::proto::parse(picker::link::Source::uart, line, command))
                         {
-                            if (!picker::link::submit(command))
+                            const picker::link::SubmitResult submitted = picker::link::submit(command);
+                            if (submitted == picker::link::SubmitResult::full)
                             {
                                 picker::link::respond("error busy queue full");
+                            }
+                            else if (submitted == picker::link::SubmitResult::rateLimited)
+                            {
+                                picker::link::respond("error busy rate limit");
                             }
                         }
                         length = 0;
@@ -2423,6 +2489,10 @@ extern "C" void app_main(void)
     if (!picker::ble::begin(pickerBleLine))
     {
         ESP_LOGW(kTag, "ble unavailable");
+    }
+    else
+    {
+        picker::ble::setConnectionHandler(pickerBleConnection);
     }
 
     xTaskCreatePinnedToCore(focTask, "foc", 8192, nullptr, 20, &focTaskHandle, 1);

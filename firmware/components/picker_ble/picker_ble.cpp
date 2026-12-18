@@ -83,6 +83,7 @@ namespace picker
             bool telemetrySubscribed = false;
             uint8_t streamHzValue = kStreamHzDefault;
             LineHandler lineHandler = nullptr;
+            ConnectionHandler connectionHandler = nullptr;
             TaskHandle_t txTaskHandle = nullptr;
 
             StaticQueue_t replyQueueStorage = {};
@@ -339,6 +340,10 @@ namespace picker
                         replySubscribed = false;
                         telemetrySubscribed = false;
                         ESP_LOGI(kTag, "connected handle=%u", static_cast<unsigned>(connHandle));
+                        if (connectionHandler != nullptr)
+                        {
+                            connectionHandler(true);
+                        }
                         ble_gattc_exchange_mtu(connHandle, nullptr, nullptr);
                         struct ble_gap_upd_params params = {};
                         params.itvl_min = kConnIntervalMin;
@@ -359,6 +364,10 @@ namespace picker
                     mtuValue = kDefaultMtu;
                     replySubscribed = false;
                     telemetrySubscribed = false;
+                    if (connectionHandler != nullptr)
+                    {
+                        connectionHandler(false);
+                    }
                     startAdvertising();
                     break;
                 case BLE_GAP_EVENT_SUBSCRIBE:
@@ -488,6 +497,11 @@ namespace picker
         const char* name()
         {
             return deviceName;
+        }
+
+        void setConnectionHandler(ConnectionHandler _handler)
+        {
+            connectionHandler = _handler;
         }
 
         void sendReply(const char* _line)
