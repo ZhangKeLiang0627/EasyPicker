@@ -57,6 +57,7 @@
               <div id="conn-sub" class="mono">—</div>
             </div>
           </div>
+          <span id="lock-chip" class="lock-chip locked" title="BLE 通道锁定状态 · 点击跳到解锁输入框">已锁定</span>
         </div>
 
         <div class="top-actions">
@@ -105,7 +106,7 @@
             </div>
             <div class="metrics">
               <div class="metric"><label>夹持力</label><b id="st-force">--</b><span>N</span></div>
-              <div class="metric"><label>电流</label><b id="st-current">--</b><span>A</span></div>
+              <div class="metric"><label>电流</label><b id="st-current">--</b><span>mA</span></div>
               <div class="metric"><label>母线</label><b id="st-bus">--</b><span>V</span></div>
               <div class="metric"><label>板温</label><b id="st-temp">--</b><span>°C</span></div>
             </div>
@@ -130,16 +131,24 @@
               <div class="legend">
                 <span class="lg open">开度 %</span>
                 <span class="lg force">力 N</span>
-                <span class="lg curr">电流 A</span>
+                <span class="lg curr">电流 mA</span>
               </div>
             </div>
             <div class="chart-wrap"><canvas id="chart"></canvas></div>
+            <div id="chart-range" class="chart-range mono">满量程 · 开度 100% · 力 0–2 N · 电流 ±400 mA</div>
           </div>
 
           <div class="card">
             <div class="card-head">
               <h2>控制</h2>
               <span id="ctrl-mode" class="tag">BLE</span>
+            </div>
+            <div class="lock-row">
+              <span id="lock-badge" class="lock-badge locked">已锁定</span>
+              <input id="pin-input" type="password" inputmode="numeric" maxlength="6" placeholder="6 位 PIN" autocomplete="off" spellcheck="false" />
+              <button id="btn-unlock" class="btn primary small">解锁</button>
+              <button id="btn-lock" class="btn ghost small hidden">锁定</button>
+              <span id="lock-msg" class="lock-msg"></span>
             </div>
             <div class="ctl-grid">
               <button id="btn-grip" class="btn action">闭合 #GRIP</button>

@@ -19,7 +19,7 @@ node sits at the origin and can be driven by node.position / node.rotation:
   gear.rotation.y = -(1 - opening) * gripTravel / pinionPitchRadius
 
 Requires: pip install cadquery-ocp numpy
-Usage: python host/tools/step_to_glb.py [step_path] [out_glb]
+Usage: python desktop/tools/step_to_glb.py [step_path] [out_glb]
 """
 
 from __future__ import annotations
@@ -48,7 +48,7 @@ from OCP.STEPCAFControl import STEPCAFControl_Reader
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_STEP = REPO_ROOT / "structure" / "easypicker-shell-2808.step"
-DEFAULT_OUT = REPO_ROOT / "host" / "public" / "assets" / "easypicker.glb"
+DEFAULT_OUT = REPO_ROOT / "desktop" / "public" / "assets" / "easypicker.glb"
 
 # Measured from the assembly: inner faces of the two fin-ray fingers sit at x = +/-24.1 mm
 # in the fully open pose; the pinion has 0.8 module / 18 teeth -> pitch radius 7.2 mm.

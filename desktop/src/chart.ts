@@ -1,0 +1,275 @@
+// 60-second rolling strip chart: opening %, force N, current mA.
+//
+// Every series is normalised to its own full-scale so a lift stays legible:
+//   opening  0 .. 100 %          (fixed)
+//   force    0 .. niceCeil(max)  (floor 2 N)
+//   current  -R .. +R mA         (signed torque current, zero = centre line; floor 400 mA)
+// The right gutter prints the live value of every series (anti-collision), and
+// ranges() reports the active full-scales for the footer line under the canvas.
+
+interface Sample {
+  t: number;
+  opening: number;
+  force: number;
+  currentMa: number;
+}
+
+export interface ChartRanges {
+  forceN: number;
+  currentMa: number;
+}
+
+const WINDOW_MS = 60_000;
+const OPEN_MAX = 100;
+const FORCE_FLOOR_N = 2;
+const CURRENT_FLOOR_MA = 400;
+const NICE_STEPS = [1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10];
+
+/** Smallest "nice" number >= value (1 / 1.5 / 2 / 2.5 / 3 / 4 / 5 / 6 / 8 / 10 x 10^k). */
+function niceCeil(value: number): number {
+  if (!(value > 0) || !Number.isFinite(value)) return 1;
+  const exp = Math.floor(Math.log10(value));
+  const base = Math.pow(10, exp);
+  const frac = value / base;
+  for (const step of NICE_STEPS) {
+    if (frac <= step + 1e-9) return step * base;
+  }
+  return 10 * base;
+}
+
+function signedInt(value: number): string {
+  const rounded = Math.round(value);
+  return rounded > 0 ? `+${rounded}` : String(rounded);
+}
+
+const COLORS = {
+  open: "#ff8c3a",
+  force: "#37d3c4",
+  current: "#9d8cff",
+  grid: "rgba(255,255,255,0.06)",
+  label: "#5d6a7c",
+};
+
+export class StripChart {
+  private ctx: CanvasRenderingContext2D;
+  private samples: Sample[] = [];
+  private forceRange = FORCE_FLOOR_N;
+  private currentRange = CURRENT_FLOOR_MA;
+  private dpr = 1;
+  private cssW = 0;
+  private cssH = 0;
+  private resizeObserver: ResizeObserver;
+
+  constructor(private canvas: HTMLCanvasElement) {
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("2d canvas unavailable");
+    this.ctx = ctx;
+    this.resizeObserver = new ResizeObserver(() => this.resize());
+    this.resizeObserver.observe(canvas.parentElement ?? canvas);
+    this.resize();
+  }
+
+  private resize(): void {
+    const parent = this.canvas.parentElement;
+    const w = parent ? parent.clientWidth : this.canvas.clientWidth;
+    const h = parent ? parent.clientHeight : this.canvas.clientHeight;
+    if (w <= 0 || h <= 0) return;
+    this.dpr = window.devicePixelRatio || 1;
+    this.cssW = w;
+    this.cssH = h;
+    this.canvas.width = Math.round(w * this.dpr);
+    this.canvas.height = Math.round(h * this.dpr);
+    this.draw();
+  }
+
+  clear(): void {
+    this.samples = [];
+    this.forceRange = FORCE_FLOOR_N;
+    this.currentRange = CURRENT_FLOOR_MA;
+    this.draw();
+  }
+
+  /** Active full-scales (force N, current mA). */
+  ranges(): ChartRanges {
+    return { forceN: this.forceRange, currentMa: this.currentRange };
+  }
+
+  push(t: number, opening: number, force: number, currentA: number): void {
+    this.samples.push({ t, opening, force, currentMa: currentA * 1000 });
+    const cutoff = t - WINDOW_MS;
+    while (this.samples.length > 0 && this.samples[0]!.t < cutoff) {
+      this.samples.shift();
+    }
+    this.draw();
+  }
+
+  private updateRanges(): void {
+    let forceMax = 0;
+    let currentMax = 0;
+    for (const s of this.samples) {
+      if (s.force > forceMax) forceMax = s.force;
+      const abs = Math.abs(s.currentMa);
+      if (abs > currentMax) currentMax = abs;
+    }
+    this.forceRange = niceCeil(Math.max(FORCE_FLOOR_N, forceMax));
+    this.currentRange = niceCeil(Math.max(CURRENT_FLOOR_MA, currentMax));
+  }
+
+  private draw(): void {
+    const ctx = this.ctx;
+    const w = this.cssW;
+    const h = this.cssH;
+    if (w <= 0 || h <= 0) return;
+    ctx.save();
+    ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+
+    this.updateRanges();
+    const padL = 4;
+    const padR = 66;
+    const padT = 8;
+    const padB = 16;
+    const plotW = w - padL - padR;
+    const plotH = h - padT - padB;
+    if (plotW <= 10 || plotH <= 10) {
+      ctx.restore();
+      return;
+    }
+    const now = performance.now();
+    const xOf = (t: number) => padL + plotW * Math.max(0, Math.min(1, 1 - (now - t) / WINDOW_MS));
+    // Normalised 0..1 -> plot y (0 bottom, 1 top).
+    const yUp = (v: number) => padT + plotH * (1 - Math.max(0, Math.min(1, v)));
+    const yOpen = (v: number) => yUp(v / OPEN_MAX);
+    const yForce = (v: number) => yUp(v / this.forceRange);
+    const yCurr = (v: number) => padT + plotH * (0.5 - 0.5 * Math.max(-1, Math.min(1, v / this.currentRange)));
+
+    // Horizontal grid, 4 rows; the centre row doubles as the current zero line.
+    ctx.lineWidth = 1;
+    for (let i = 0; i <= 4; i++) {
+      const y = Math.round(padT + (plotH * i) / 4) + 0.5;
+      ctx.strokeStyle = i === 2 ? "rgba(157,140,255,0.30)" : COLORS.grid;
+      ctx.beginPath();
+      ctx.moveTo(padL, y);
+      ctx.lineTo(padL + plotW, y);
+      ctx.stroke();
+    }
+
+    // Vertical time grid (every 10 s).
+    ctx.font = "9px Consolas, monospace";
+    ctx.fillStyle = COLORS.label;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "top";
+    ctx.strokeStyle = COLORS.grid;
+    ctx.beginPath();
+    for (let s = 0; s <= 60; s += 10) {
+      const x = padL + plotW * (1 - s / 60);
+      const xr = Math.round(x) + 0.5;
+      if (s > 0 && s < 60) {
+        ctx.moveTo(xr, padT);
+        ctx.lineTo(xr, padT + plotH);
+      }
+      if (s % 20 === 0) {
+        ctx.fillText(s === 0 ? "now" : `-${s}s`, x, padT + plotH + 3);
+      }
+    }
+    ctx.stroke();
+
+    const samples = this.samples;
+    if (samples.length === 0) {
+      ctx.restore();
+      return;
+    }
+    const last = samples[samples.length - 1]!;
+    const fresh = now - last.t < 300;
+    const trace = (yOf: (sample: Sample) => number): void => {
+      ctx.beginPath();
+      for (let i = 0; i < samples.length; i++) {
+        const sample = samples[i]!;
+        const x = xOf(sample.t);
+        const y = yOf(sample);
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      // Extend the last value to "now" so gaps are visible as flat segments.
+      if (fresh) ctx.lineTo(xOf(now), yOf(last));
+    };
+
+    ctx.lineJoin = "round";
+    ctx.lineCap = "round";
+
+    // Force: filled area (gradient) + line.
+    trace((sample) => yForce(sample.force));
+    ctx.lineTo(xOf(fresh ? now : last.t), padT + plotH);
+    ctx.lineTo(xOf(samples[0]!.t), padT + plotH);
+    ctx.closePath();
+    const fill = ctx.createLinearGradient(0, padT, 0, padT + plotH);
+    fill.addColorStop(0, "rgba(55,211,196,0.26)");
+    fill.addColorStop(1, "rgba(55,211,196,0.02)");
+    ctx.fillStyle = fill;
+    ctx.fill();
+
+    ctx.strokeStyle = COLORS.force;
+    ctx.lineWidth = 1.6;
+    trace((sample) => yForce(sample.force));
+    ctx.stroke();
+
+    // Opening: line over the full 0..100 % range.
+    ctx.strokeStyle = COLORS.open;
+    ctx.lineWidth = 1.7;
+    trace((sample) => yOpen(sample.opening));
+    ctx.stroke();
+
+    // Current (mA, signed around the centre line): on top of the force area.
+    ctx.strokeStyle = COLORS.current;
+    ctx.lineWidth = 1.6;
+    trace((sample) => yCurr(sample.currentMa));
+    ctx.stroke();
+
+    // Right gutter: endpoint dots + live value labels, pushed apart vertically.
+    const dotX = padL + plotW + 6;
+    const textX = padL + plotW + 12;
+    const items = [
+      { color: COLORS.open, y: yOpen(last.opening), text: `${last.opening.toFixed(1)}%` },
+      { color: COLORS.force, y: yForce(last.force), text: `${last.force.toFixed(2)} N` },
+      { color: COLORS.current, y: yCurr(last.currentMa), text: `${signedInt(last.currentMa)} mA` },
+    ];
+    for (const item of items) {
+      ctx.fillStyle = item.color;
+      ctx.beginPath();
+      ctx.arc(dotX, item.y, 2.4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    const sorted = [...items].sort((a, b) => a.y - b.y);
+    const gap = 12;
+    for (let pass = 0; pass < 2; pass++) {
+      for (let i = 1; i < sorted.length; i++) {
+        const prev = sorted[i - 1]!;
+        const cur = sorted[i]!;
+        if (cur.y - prev.y < gap) cur.y = prev.y + gap;
+      }
+      for (let i = sorted.length - 2; i >= 0; i--) {
+        const next = sorted[i + 1]!;
+        const cur = sorted[i]!;
+        if (next.y - cur.y < gap) cur.y = next.y - gap;
+      }
+    }
+    const minY = padT + 5;
+    const maxY = padT + plotH + 4;
+    if (sorted[0]!.y < minY) {
+      const shift = minY - sorted[0]!.y;
+      for (const item of sorted) item.y += shift;
+    }
+    if (sorted[sorted.length - 1]!.y > maxY) {
+      const shift = sorted[sorted.length - 1]!.y - maxY;
+      for (const item of sorted) item.y -= shift;
+    }
+    ctx.font = "600 9.5px Consolas, monospace";
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    for (const item of sorted) {
+      ctx.fillStyle = item.color;
+      ctx.fillText(item.text, textX, item.y);
+    }
+    ctx.restore();
+  }
+}

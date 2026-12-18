@@ -5,7 +5,8 @@ Tauri 2 桌面应用：Rust `btleplug` 做 BLE 桥（WinRT），Web 前端做 3D
 - 连接 `EasyPicker-<MAC 后 6 位>`，自动订阅 `reply` / `telemetry` Notify，读 `info`，握手发 `#INFO` / `#STATUS` / `#CONFIG` / `#STREAM`
 - 左侧 3D：`structure/easypicker-shell-2808.step` 转出的 GLB；夹爪按开度开合（齿条/齿轮联动）、holding/contact 高亮、姿态相对参考倾斜
 - RGB 灯环：GLB 含 Ring 外壳/扩散罩（无 PCB），24 颗灯位置按 STEP 实测排布；遥测帧 `0x04` 驱动每颗灯实时颜色（呼吸/脉冲/流水/闪码/手动 `#LED` 全部跟随）
-- 右侧：状态 / 姿态 / 60 s 曲线（开度、力、电流）
+- 右侧：状态 / 姿态 / 60 s 曲线（开度 %、力 N、电流 mA）。三条曲线各自独立自适应量程（开度 0–100%；力下限 2 N、电流对称量程下限 ±400 mA，按窗口峰值取 1/1.5/2/2.5/3/4/5/6/8/10×10ⁿ 整档），力的填充面积 + 电流中心零线让抓取/加载时的抬升清晰可见；右缘标注实时值，图下注明当前满量程
+- 安全解锁：BLE 通道连接后默认锁定（固件 fail-closed）。顶栏锁定徽标与控制卡徽标显示状态；在控制卡输入 6 位 PIN（见串口启动日志 `BLE PIN xxxxxx`）发送 `!UNLOCK`，解锁后本次连接内可控制，`!LOCK` 或断开/重连后自动重锁。锁定态控制按钮置灰、仅 `!STOP` 与只读查询可用；连续输错 5 次按 `error locked out` 显示 10 s 倒计时；PIN 在日志与 JSONL 录制中掩码为 `••••••`
 - 底部：日志 + 任意指令输入；顶部 `!STOP` 常驻；`!FOC` / `!CAL` 需确认，母线 < 10 V 或运动期间置灰
 - 录制：所有 BLE 收（`telem`/`reply` 原始 hex）与发出指令按时间戳写 JSONL 到 `Documents/EasyPicker/recordings/`
 - 回放：选择 JSONL 按原时间轴离线复现遥测、曲线、姿态与日志（0.5×/1×/2×/4×）
@@ -19,7 +20,7 @@ Tauri 2 桌面应用：Rust `btleplug` 做 BLE 桥（WinRT），Web 前端做 3D
 > 若从受限的自动化环境（把子进程关进 Job Object 的沙箱）启动，WebView2 的 renderer 子进程可能被系统拒绝创建，窗口只有背景色而无内容；在桌面直接双击或从资源管理器启动不受影响。
 
 ```
-cd host
+cd desktop
 npm install
 npm run tauri dev                            # 开发
 npm run tauri build -- --no-bundle           # 生成 src-tauri/target/release/easypicker-twin.exe
@@ -32,7 +33,7 @@ npm run tauri build -- --no-bundle           # 生成 src-tauri/target/release/e
 `public/assets/easypicker.glb` 由 `tools/step_to_glb.py` 从仓库 STEP 重新生成（需 `pip install cadquery-ocp numpy`）：
 
 ```
-python host/tools/step_to_glb.py
+python desktop/tools/step_to_glb.py
 ```
 
 脚本跳过 EasyEDA PCB 装配（主 PCB 与 RGB-Ring 的 PCB/贴片）以及 2804 电机（本机为 2808），将机械件合并为 5 个节点：`body`、`gripL`、`gripR`、`gear`、`ring`（RGB-Ring 扩散罩外壳；毫米单位，Y 轴朝上）。节点在装配坐标中建模，运行时：
@@ -49,7 +50,7 @@ python host/tools/step_to_glb.py
 | `t` | 主机 Unix 毫秒时间戳 |
 | `k` | `telem`（BLE telemetry Notify 原始字节）、`reply`（BLE reply Notify 原始字节）、`cmd`（发出的指令文本） |
 | `d` | `telem`/`reply` 的原始字节 hex |
-| `s` | `cmd` 的指令文本 |
+| `s` | `cmd` 的指令文本（`!UNLOCK <pin>` 掩码为 `!UNLOCK ••••••`） |
 
 ## 协议参考
 

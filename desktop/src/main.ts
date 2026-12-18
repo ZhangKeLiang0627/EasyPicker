@@ -61,6 +61,7 @@ const el = {
   attYaw: $<HTMLElement>("att-yaw"),
   attGyro: $<HTMLDivElement>("att-gyro"),
   chart: $<HTMLCanvasElement>("chart"),
+  chartRange: $<HTMLDivElement>("chart-range"),
   btnGrip: $<HTMLButtonElement>("btn-grip"),
   btnRelease: $<HTMLButtonElement>("btn-release"),
   btnStart: $<HTMLButtonElement>("btn-start"),
@@ -71,6 +72,12 @@ const el = {
   mvSpeed: $<HTMLInputElement>("mv-speed"),
   btnMove: $<HTMLButtonElement>("btn-move"),
   ctrlMode: $<HTMLSpanElement>("ctrl-mode"),
+  lockBadge: $<HTMLSpanElement>("lock-badge"),
+  lockChip: $<HTMLSpanElement>("lock-chip"),
+  pinInput: $<HTMLInputElement>("pin-input"),
+  btnUnlock: $<HTMLButtonElement>("btn-unlock"),
+  btnLock: $<HTMLButtonElement>("btn-lock"),
+  lockMsg: $<HTMLSpanElement>("lock-msg"),
   ctrlNote: $<HTMLDivElement>("ctrl-note"),
   log: $<HTMLDivElement>("log"),
   cmd: $<HTMLInputElement>("cmd"),
@@ -123,6 +130,16 @@ const link = {
   rssi: null as number | null,
   autoReconnect: true,
 };
+
+// BLE channels are locked by default (docs/gripper-protocol.md §7): treat the
+// channel as locked until the firmware says otherwise (#INFO lock=0 / ok unlocked).
+const lock = {
+  locked: true,
+  lockoutUntil: 0, // ms epoch, set by `error locked out` (10 s firmware cooldown)
+  message: "",
+  messageKind: "", // "" | "err"
+};
+const LOCKOUT_MS = 10_000;
 
 const telemetry: {
   status: StatusFrame | null;
@@ -265,6 +282,7 @@ function pushRecord(line: RecLine): void {
 function resetTelemetryState(): void {
   parser.reset();
   replyBuf = "";
+  resetLockState();
   telemetry.status = null;
   telemetry.attitude = null;
   telemetry.sync = null;
@@ -336,7 +354,7 @@ function applyStatus(frame: StatusFrame): void {
   el.stOpen.textContent = frame.opening.toFixed(1);
   el.stOpenBar.style.width = `${Math.max(0, Math.min(100, frame.opening))}%`;
   el.stForce.textContent = frame.forceN.toFixed(2);
-  el.stCurrent.textContent = frame.currentA.toFixed(3);
+  el.stCurrent.textContent = String(Math.round(frame.currentA * 1000));
   el.stCurrent.parentElement?.classList.toggle("over", frame.currentA >= 1.0);
   el.stBus.textContent = frame.busV.toFixed(1);
   el.stTemp.textContent = frame.tempC.toFixed(1);
@@ -388,6 +406,106 @@ function feedTelemetryHex(hex: string, tsUnix: number): void {
   }
 }
 
+// ---------------------------------------------------------------- channel lock
+
+function resetLockState(): void {
+  lock.locked = true;
+  lock.lockoutUntil = 0;
+  lock.message = "";
+  lock.messageKind = "";
+  el.pinInput.value = "";
+}
+
+function setLocked(value: boolean): void {
+  if (lock.locked === value) {
+    updateLockUI();
+    return;
+  }
+  lock.locked = value;
+  if (!value) {
+    lock.lockoutUntil = 0;
+    lock.message = "";
+    lock.messageKind = "";
+    el.pinInput.value = "";
+  }
+  updateLockUI();
+  updateControlState();
+}
+
+function lockMessage(): string {
+  if (!link.connected || replay) return "";
+  if (!lock.locked) return "本次连接内有效，断开后自动重新锁定";
+  if (lock.lockoutUntil > Date.now()) return `约 ${Math.ceil((lock.lockoutUntil - Date.now()) / 1000)} s 后可重试`;
+  if (lock.message) return lock.message;
+  return "PIN 见串口启动日志";
+}
+
+function updateLockUI(): void {
+  const connected = link.connected && !replay;
+  if (lock.lockoutUntil !== 0 && lock.lockoutUntil <= Date.now()) lock.lockoutUntil = 0;
+  const lockedOut = lock.locked && lock.lockoutUntil > Date.now();
+  el.lockBadge.textContent = lock.locked ? "已锁定" : "已解锁";
+  el.lockBadge.className = `lock-badge ${lock.locked ? "locked" : "open"}`;
+  el.lockChip.textContent = lock.locked ? "已锁定" : "已解锁";
+  el.lockChip.className = `lock-chip ${lock.locked ? "locked" : "open"}${connected ? "" : " offline"}${replay ? " hidden" : ""}`;
+  el.pinInput.classList.toggle("hidden", !lock.locked);
+  el.btnUnlock.classList.toggle("hidden", !lock.locked);
+  el.btnLock.classList.toggle("hidden", lock.locked);
+  el.pinInput.disabled = !connected;
+  el.btnUnlock.disabled = !connected || lockedOut;
+  el.btnLock.disabled = !connected;
+  el.lockMsg.textContent = lockMessage();
+  const kind = !lock.locked ? "dim" : lockedOut ? "warn" : lock.message ? lock.messageKind || "err" : "dim";
+  el.lockMsg.className = `lock-msg ${kind}`;
+}
+
+function handleReplyLine(line: string): void {
+  if (line === "ok unlocked") {
+    setLocked(false);
+    logLine("sys", "BLE 通道已解锁（本次连接内有效）");
+  } else if (line === "ok locked") {
+    setLocked(true);
+    logLine("sys", "BLE 通道已锁定");
+  } else if (line === "error bad pin") {
+    lock.message = "PIN 不正确";
+    lock.messageKind = "err";
+    updateLockUI();
+    updateControlState();
+  } else if (line === "error locked out") {
+    lock.lockoutUntil = Date.now() + LOCKOUT_MS;
+    updateLockUI();
+    updateControlState();
+  } else if (line === "error locked") {
+    if (!lock.locked) setLocked(true);
+    lock.message = "指令被拒：通道已锁定";
+    lock.messageKind = "err";
+    updateLockUI();
+    updateControlState();
+  } else if (line.startsWith("ok proto=")) {
+    // #INFO lock=0|1; firmware without the lock field predates the lock model.
+    const m = /(?:^|\s)lock=([01])(?:\s|$)/.exec(line);
+    setLocked(m ? m[1] === "1" : false);
+  }
+}
+
+function submitUnlock(): void {
+  if (!link.connected || replay) return;
+  if (lock.lockoutUntil > Date.now()) return;
+  const pin = el.pinInput.value.trim();
+  if (!/^\d{6}$/.test(pin)) {
+    lock.message = "请输入 6 位数字 PIN";
+    lock.messageKind = "err";
+    updateLockUI();
+    updateControlState();
+    el.pinInput.focus();
+    return;
+  }
+  lock.message = "";
+  lock.messageKind = "";
+  el.pinInput.value = "";
+  void sendCmd(`!UNLOCK ${pin}`);
+}
+
 function handleReplyChunk(hex: string, tsUnix: number): void {
   pushRecord({ t: tsUnix, k: "reply", d: hex });
   const text = decoder.decode(hexToBytes(hex));
@@ -398,6 +516,7 @@ function handleReplyChunk(hex: string, tsUnix: number): void {
     replyBuf = replyBuf.slice(index + 1);
     if (!line.trim()) continue;
     logLine(line.startsWith("error") ? "err" : "rx", line, tsUnix);
+    if (!replay) handleReplyLine(line);
   }
 }
 
@@ -434,6 +553,8 @@ function markDisconnected(): boolean {
   const wasActive = link.connected || link.connecting;
   link.connected = false;
   link.connecting = false;
+  resetLockState();
+  updateLockUI();
   if (recordLines) void stopRecord(true);
   return wasActive;
 }
@@ -493,6 +614,10 @@ async function connectTo(address: string, name: string | undefined, isRetry: boo
     window.setTimeout(() => {
       if (!link.connected || replay) return;
       if (telemetry.lastSyncTs === 0) {
+        if (lock.locked) {
+          logLine("sys", "未收到遥测（通道锁定中：解锁后可发 #STREAM 20）");
+          return;
+        }
         logLine("sys", "未收到遥测，请求 #STREAM 20");
         void sendCmd("#STREAM 20");
       }
@@ -536,8 +661,10 @@ async function sendCmd(raw: string): Promise<void> {
     toast("未连接设备");
     return;
   }
-  logLine("tx", text);
-  pushRecord({ t: Date.now(), k: "cmd", s: text });
+  // Never echo the PIN into the visible log or the JSONL recording.
+  const masked = text.replace(/^!UNLOCK\s+\S+/i, "!UNLOCK ••••••");
+  logLine("tx", masked);
+  pushRecord({ t: Date.now(), k: "cmd", s: masked });
   try {
     await bridge.write(text);
   } catch (e) {
@@ -582,6 +709,7 @@ function updateConnUI(): void {
     el.btnConnect.textContent = "连接设备";
   }
   el.btnConnect.disabled = link.connecting;
+  updateLockUI();
 }
 
 function updateControlState(): void {
@@ -593,13 +721,14 @@ function updateControlState(): void {
   const block = status?.block ?? 0;
   const calibrated = status !== null ? (status.flags & FLAG_CALIBRATED) !== 0 && (status.flags & FLAG_FOC_READY) !== 0 : false;
   const bridgeOff = status !== null && status.state === 0;
+  const locked = lock.locked;
 
-  el.btnGrip.disabled = !live || moving || bridgeOff;
-  el.btnRelease.disabled = !live || moving || bridgeOff;
-  el.btnMove.disabled = !live || moving || bridgeOff;
-  el.btnStart.disabled = !live || moving;
-  el.btnFoc.disabled = !live || moving || busLow;
-  el.btnCal.disabled = !live || moving || busLow;
+  el.btnGrip.disabled = !live || locked || moving || bridgeOff;
+  el.btnRelease.disabled = !live || locked || moving || bridgeOff;
+  el.btnMove.disabled = !live || locked || moving || bridgeOff;
+  el.btnStart.disabled = !live || locked || moving;
+  el.btnFoc.disabled = !live || locked || moving || busLow;
+  el.btnCal.disabled = !live || locked || moving || busLow;
   el.btnStop.disabled = !live;
   el.cmd.disabled = !link.connected || !!replay;
   el.btnSend.disabled = !link.connected || !!replay;
@@ -611,6 +740,12 @@ function updateControlState(): void {
     note = "回放模式：离线复现，控制已禁用。";
   } else if (!link.connected) {
     note = "未连接：点击左上「连接设备」扫描 EasyPicker-*。";
+  } else if (locked) {
+    const outMs = lock.lockoutUntil - Date.now();
+    note = outMs > 0
+      ? `PIN 连续错误：通道临时锁定，约 ${Math.ceil(outMs / 1000)} s 后可重试。`
+      : "BLE 通道已锁定：输入 6 位 PIN 解锁后才能控制（PIN 见串口启动日志）；!STOP 始终可用。";
+    cls = "warn";
   } else if (!status) {
     note = "已连接，等待遥测帧…";
     cls = "warn";
@@ -663,6 +798,12 @@ function tick(): void {
   } else {
     el.staleBadge.classList.add("hidden");
   }
+  const ranges = chart?.ranges();
+  if (ranges) {
+    const text = `满量程 · 开度 100% · 力 0–${ranges.forceN} N · 电流 ±${ranges.currentMa} mA`;
+    if (el.chartRange.textContent !== text) el.chartRange.textContent = text;
+  }
+  updateLockUI();
   updateControlState();
 }
 
@@ -895,6 +1036,29 @@ async function boot(): Promise<void> {
   el.btnSend.addEventListener("click", () => {
     void sendCmd(el.cmd.value);
     el.cmd.value = "";
+  });
+
+  el.pinInput.addEventListener("input", () => {
+    el.pinInput.value = el.pinInput.value.replace(/\D/g, "").slice(0, 6);
+    if (lock.message) {
+      lock.message = "";
+      lock.messageKind = "";
+      updateLockUI();
+      updateControlState();
+    }
+  });
+  el.pinInput.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      submitUnlock();
+    }
+  });
+  el.btnUnlock.addEventListener("click", () => submitUnlock());
+  el.btnLock.addEventListener("click", () => void sendCmd("!LOCK"));
+  el.lockChip.addEventListener("click", () => {
+    const panel = document.querySelector<HTMLElement>(".panel");
+    panel?.scrollTo({ top: panel.scrollHeight, behavior: "smooth" });
+    if (link.connected && !replay && lock.locked) el.pinInput.focus();
   });
 
   el.btnGrip.addEventListener("click", () => {

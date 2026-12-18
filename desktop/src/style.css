@@ -217,7 +217,7 @@ main {
   padding: 12px 13px;
   flex: none;
 }
-.card.grow { flex: 1 1 auto; display: flex; flex-direction: column; min-height: 168px; }
+.card.grow { flex: 1 1 auto; display: flex; flex-direction: column; min-height: 184px; }
 .card-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
 .card-head h2 { margin: 0; font-size: 12px; font-weight: 650; letter-spacing: 1.1px; color: #b9c6d8; text-transform: uppercase; }
 .head-note { font-weight: 400; letter-spacing: 0; color: var(--dim); font-size: 10.5px; text-transform: none; margin-left: 4px; }
@@ -273,6 +273,39 @@ main {
 
 .chart-wrap { position: relative; flex: 1; min-height: 110px; }
 #chart { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.chart-range { font-size: 10px; color: var(--dim); margin-top: 4px; letter-spacing: 0.2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.lock-chip {
+  flex: none; font-size: 10.5px; font-weight: 650; letter-spacing: 0.4px;
+  padding: 4px 9px; border-radius: 6px; border: 1px solid; cursor: pointer; white-space: nowrap;
+  transition: background .15s, border-color .15s;
+}
+.lock-chip.locked { background: rgba(255, 140, 58, 0.12); color: #ffbe7d; border-color: rgba(255, 140, 58, 0.4); }
+.lock-chip.locked:hover { background: rgba(255, 140, 58, 0.22); }
+.lock-chip.open { background: rgba(74, 222, 128, 0.12); color: #86efac; border-color: rgba(74, 222, 128, 0.38); }
+.lock-chip.open:hover { background: rgba(74, 222, 128, 0.2); }
+.lock-chip.offline { opacity: 0.55; }
+
+.lock-row { display: flex; align-items: center; gap: 6px; margin-bottom: 8px; }
+.lock-badge {
+  flex: none; font-size: 10.5px; font-weight: 650; letter-spacing: 0.4px;
+  padding: 4px 8px; border-radius: 6px; border: 1px solid; white-space: nowrap;
+}
+.lock-badge.locked { background: rgba(255, 140, 58, 0.12); color: #ffbe7d; border-color: rgba(255, 140, 58, 0.4); }
+.lock-badge.open { background: rgba(74, 222, 128, 0.12); color: #86efac; border-color: rgba(74, 222, 128, 0.38); }
+.lock-row input {
+  flex: 0 1 92px; width: 92px; min-width: 0;
+  background: var(--card-2); border: 1px solid var(--line-strong); color: var(--text);
+  border-radius: 6px; padding: 6px 7px; font-family: var(--mono); font-size: 12px; letter-spacing: 2px; outline: none;
+  user-select: text;
+}
+.lock-row input:focus { border-color: rgba(255, 140, 58, 0.55); }
+.lock-row input::placeholder { letter-spacing: 0; color: #465365; }
+.lock-row input:disabled { opacity: 0.45; }
+.lock-row .btn { flex: none; padding: 6px 10px; font-size: 11.5px; }
+.lock-msg { flex: 1; min-width: 0; font-size: 10.5px; color: var(--dim); line-height: 1.3; }
+.lock-msg.warn { color: #ffc06e; }
+.lock-msg.err { color: #ff9c9d; }
 
 .ctl-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px; margin-bottom: 8px; }
 .ctl-grid .btn { padding: 8px 6px; font-size: 12px; }
