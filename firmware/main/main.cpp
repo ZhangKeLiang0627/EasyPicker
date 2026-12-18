@@ -1917,6 +1917,35 @@ namespace
         handleLine(line);
     }
 
+    void pickerBleSink(const char* _line)
+    {
+        picker::ble::sendReply(_line);
+    }
+
+    void pickerBleLine(const char* _line)
+    {
+        if (_line == nullptr)
+        {
+            return;
+        }
+        picker::link::Command command;
+        if (strlen(_line) >= sizeof(command.line))
+        {
+            picker::ble::sendReply("error line too long");
+            return;
+        }
+        if (!picker::proto::parse(picker::link::Source::ble, _line, command) ||
+            command.kind == picker::link::Kind::debug)
+        {
+            picker::ble::sendReply("error syntax");
+            return;
+        }
+        if (!picker::link::submit(command))
+        {
+            picker::ble::sendReply("error busy queue full");
+        }
+    }
+
     void uartTask(void*)
     {
         char line[64];
@@ -2127,6 +2156,7 @@ extern "C" void app_main(void)
     picker::gripper::begin(pickerHooks);
     picker::gripper::setAlignmentReady(focRestored);
     picker::link::registerChannel(picker::link::Source::uart, pickerUartSink);
+    picker::link::registerChannel(picker::link::Source::ble, pickerBleSink);
     if (!picker::link::begin(picker::proto::execute, pickerDebugLine))
     {
         ESP_LOGW(kTag, "command queue unavailable");
@@ -2188,7 +2218,7 @@ extern "C" void app_main(void)
         }
     }
 
-    if (!picker::ble::begin())
+    if (!picker::ble::begin(pickerBleLine))
     {
         ESP_LOGW(kTag, "ble unavailable");
     }

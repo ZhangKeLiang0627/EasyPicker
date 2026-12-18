@@ -1,10 +1,12 @@
 #include "picker_proto.h"
 
 #include "picker_gripper.h"
+#include "picker_ble.h"
 #include "picker_can.h"
 #include "picker_power.h"
 #include "picker_imu.h"
 #include "picker_led.h"
+#include "esp_app_desc.h"
 
 #include <cctype>
 #include <cmath>
@@ -302,6 +304,19 @@ namespace picker
                 if (strcmp(_keyword, "STATUS") == 0)
                 {
                     handleStatus();
+                    return;
+                }
+                if (strcmp(_keyword, "INFO") == 0)
+                {
+                    char bleInfo[96] = {};
+                    ble::formatInfo(bleInfo, sizeof(bleInfo));
+                    const esp_app_desc_t* desc = esp_app_get_description();
+                    char line[kReplyMax];
+                    snprintf(line, sizeof(line), "ok proto=1 fw=%s %s imu=%u",
+                             desc != nullptr ? desc->version : "unknown",
+                             bleInfo,
+                             imu::isPresent() ? 1u : 0u);
+                    respond(line);
                     return;
                 }
                 if (strcmp(_keyword, "NODE") == 0)
