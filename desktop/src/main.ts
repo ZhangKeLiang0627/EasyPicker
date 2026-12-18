@@ -26,6 +26,9 @@ function $<T extends HTMLElement>(id: string): T {
 }
 
 const el = {
+  app: document.getElementById("app") as HTMLDivElement,
+  splitRight: document.getElementById("split-right") as HTMLDivElement,
+  splitLog: document.getElementById("split-log") as HTMLDivElement,
   viewport: document.querySelector<HTMLElement>(".viewport")!,
   twinHost: $<HTMLDivElement>("twin"),
   twinLoading: $<HTMLDivElement>("twin-loading"),
@@ -965,6 +968,242 @@ function renderDevices(devices: DeviceInfo[]): void {
   }
 }
 
+// ---------------------------------------------------------------- layout splitters
+
+const LAYOUT = {
+  split: 7,
+  topbar: 56,
+  logMin: 108,
+  logMaxCap: 440,
+  logMaxFrac: 0.46,
+  logDefault: 186,
+  panelMin: 320,
+  panelMaxCap: 560,
+  panelMaxFrac: 0.42,
+  panelDefault: 400,
+};
+const LAYOUT_KEY = "easypicker.ui.layout";
+
+const layout = { panelW: LAYOUT.panelDefault, logH: LAYOUT.logDefault };
+
+function clamp(value: number, lo: number, hi: number): number {
+  return Math.min(hi, Math.max(lo, value));
+}
+
+// The log may take at most ~46 % of the workspace so the 3D viewport keeps the
+// majority of the page; bounds shrink gracefully on small windows.
+function logBounds(): [number, number] {
+  const appH = el.app.clientHeight || window.innerHeight;
+  const avail = Math.max(0, appH - LAYOUT.topbar - LAYOUT.split);
+  const min = Math.min(LAYOUT.logMin, Math.max(60, Math.floor(avail * 0.3)));
+  const max = Math.max(min, Math.min(LAYOUT.logMaxCap, Math.floor(avail * LAYOUT.logMaxFrac)));
+  return [min, max];
+}
+
+// Sidebar range: 320–560 px, capped at 42 % of the width so the 3D viewport
+// always stays wider than the panel.
+function panelBounds(): [number, number] {
+  const appW = el.app.clientWidth || window.innerWidth;
+  const avail = Math.max(0, appW - LAYOUT.split);
+  const min = Math.min(LAYOUT.panelMin, Math.max(260, Math.floor(avail * 0.36)));
+  const max = Math.max(min, Math.min(LAYOUT.panelMaxCap, Math.floor(avail * LAYOUT.panelMaxFrac)));
+  return [min, max];
+}
+
+function applyLayout(): void {
+  const [pMin, pMax] = panelBounds();
+  const [lMin, lMax] = logBounds();
+  layout.panelW = Math.round(clamp(layout.panelW, pMin, pMax));
+  layout.logH = Math.round(clamp(layout.logH, lMin, lMax));
+  el.app.style.setProperty("--panel-w", `${layout.panelW}px`);
+  el.app.style.setProperty("--log-h", `${layout.logH}px`);
+  el.splitRight.setAttribute("aria-valuemin", String(pMin));
+  el.splitRight.setAttribute("aria-valuemax", String(pMax));
+  el.splitRight.setAttribute("aria-valuenow", String(layout.panelW));
+  el.splitLog.setAttribute("aria-valuemin", String(lMin));
+  el.splitLog.setAttribute("aria-valuemax", String(lMax));
+  el.splitLog.setAttribute("aria-valuenow", String(layout.logH));
+}
+
+function saveLayout(): void {
+  try {
+    localStorage.setItem(LAYOUT_KEY, JSON.stringify(layout));
+  } catch {
+    /* ignore quota / privacy mode */
+  }
+}
+
+function loadLayout(): void {
+  try {
+    const raw = localStorage.getItem(LAYOUT_KEY);
+    if (!raw) return;
+    const saved = JSON.parse(raw) as Partial<typeof layout>;
+    if (typeof saved.panelW === "number" && Number.isFinite(saved.panelW)) layout.panelW = saved.panelW;
+    if (typeof saved.logH === "number" && Number.isFinite(saved.logH)) layout.logH = saved.logH;
+  } catch {
+    /* ignore corrupt preferences */
+  }
+}
+
+function bindSplitter(
+  handle: HTMLElement,
+  axis: "col" | "row",
+  read: () => number,
+  write: (value: number) => void,
+  bounds: () => [number, number],
+  reset: () => void,
+): void {
+  const posOf = (e: PointerEvent | MouseEvent): number => (axis === "col" ? e.clientX : e.clientY);
+  const cls = axis === "col" ? "resizing-col" : "resizing-row";
+  let drag: { start: number; base: number } | null = null;
+
+  const finish = (): void => {
+    if (!drag) return;
+    drag = null;
+    handle.classList.remove("dragging");
+    document.body.classList.remove(cls);
+    saveLayout();
+  };
+
+  handle.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const [lo, hi] = bounds();
+    drag = { start: posOf(e), base: clamp(read(), lo, hi) };
+    try {
+      handle.setPointerCapture(e.pointerId);
+    } catch {
+      /* capture unsupported */
+    }
+    handle.classList.add("dragging");
+    document.body.classList.add(cls);
+    // No .focus() here: pointer-driven focus would leave :focus-visible lit up
+    // after the drag. Keyboard users reach the handle with Tab.
+  });
+  handle.addEventListener("pointermove", (e) => {
+    if (!drag) return;
+    const [lo, hi] = bounds();
+    // Dragging left/up grows the panel/log, dragging right/down shrinks it.
+    const delta = drag.start - posOf(e);
+    write(clamp(drag.base + delta, lo, hi));
+  });
+  handle.addEventListener("pointerup", finish);
+  handle.addEventListener("pointercancel", finish);
+  handle.addEventListener("lostpointercapture", finish);
+
+  handle.addEventListener("keydown", (e) => {
+    const [lo, hi] = bounds();
+    const cur = clamp(read(), lo, hi);
+    const stepPx = e.shiftKey ? 48 : 16;
+    let next: number | null = null;
+    if (axis === "col") {
+      if (e.key === "ArrowLeft") next = cur + stepPx;
+      else if (e.key === "ArrowRight") next = cur - stepPx;
+    } else {
+      if (e.key === "ArrowUp") next = cur + stepPx;
+      else if (e.key === "ArrowDown") next = cur - stepPx;
+    }
+    if (e.key === "Home") next = lo;
+    else if (e.key === "End") next = hi;
+    if (next === null) return;
+    e.preventDefault();
+    write(clamp(next, lo, hi));
+    saveLayout();
+  });
+
+  handle.addEventListener("dblclick", () => {
+    reset();
+    saveLayout();
+  });
+}
+
+function initLayout(): void {
+  loadLayout();
+  applyLayout();
+  bindSplitter(
+    el.splitRight,
+    "col",
+    () => layout.panelW,
+    (v) => {
+      layout.panelW = v;
+      applyLayout();
+    },
+    panelBounds,
+    () => {
+      layout.panelW = LAYOUT.panelDefault;
+      applyLayout();
+    },
+  );
+  bindSplitter(
+    el.splitLog,
+    "row",
+    () => layout.logH,
+    (v) => {
+      layout.logH = v;
+      applyLayout();
+    },
+    logBounds,
+    () => {
+      layout.logH = LAYOUT.logDefault;
+      applyLayout();
+    },
+  );
+  window.addEventListener("resize", () => applyLayout());
+}
+
+// ---------------------------------------------------------------- steppers
+
+function stepNumberInput(input: HTMLInputElement, dir: number): void {
+  const min = input.min !== "" ? Number(input.min) : -Infinity;
+  const max = input.max !== "" ? Number(input.max) : Infinity;
+  const stepAttr = input.step && input.step !== "any" ? input.step : "1";
+  const step = Number(stepAttr) || 1;
+  const decimals = (stepAttr.split(".")[1] ?? "").length;
+  const current = input.value.trim() === "" ? NaN : Number(input.value);
+  let next: number;
+  if (!Number.isFinite(current)) {
+    next = Number.isFinite(min) ? min : 0;
+  } else {
+    next = current + dir * step;
+  }
+  next = clamp(next, min, max);
+  next = Number(next.toFixed(decimals));
+  input.value = String(next);
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  input.dispatchEvent(new Event("change", { bubbles: true }));
+}
+
+function bindStepper(btn: HTMLButtonElement): void {
+  const input = document.getElementById(btn.dataset.stepFor ?? "") as HTMLInputElement | null;
+  if (!input) return;
+  const dir = Number(btn.dataset.dir) || 1;
+  let delayTimer = 0;
+  let repeatTimer = 0;
+  const stop = (): void => {
+    if (delayTimer) clearTimeout(delayTimer);
+    if (repeatTimer) clearInterval(repeatTimer);
+    delayTimer = 0;
+    repeatTimer = 0;
+  };
+  btn.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    stop();
+    stepNumberInput(input, dir);
+    delayTimer = window.setTimeout(() => {
+      repeatTimer = window.setInterval(() => stepNumberInput(input, dir), 70);
+    }, 380);
+  });
+  btn.addEventListener("pointerup", stop);
+  btn.addEventListener("pointerleave", stop);
+  btn.addEventListener("pointercancel", stop);
+  btn.addEventListener("blur", stop);
+  // Keyboard activation (Enter / Space) fires click with detail === 0.
+  btn.addEventListener("click", (e) => {
+    if (e.detail === 0) stepNumberInput(input, dir);
+  });
+}
+
 // ---------------------------------------------------------------- wires
 
 function dismissBootScreen(): void {
@@ -991,6 +1230,10 @@ async function boot(): Promise<void> {
   resetTelemetryState();
   updateConnUI();
   updateControlState();
+  initLayout();
+  for (const stepBtn of document.querySelectorAll<HTMLButtonElement>(".step-btn")) {
+    bindStepper(stepBtn);
+  }
   tick();
   setInterval(tick, 100);
   dismissBootScreen();

@@ -87,6 +87,8 @@
           <div id="twin-loading" class="twin-loading">加载 3D 模型…</div>
         </section>
 
+        <div id="split-right" class="splitter splitter-v" role="separator" aria-orientation="vertical" aria-label="调整右侧状态栏宽度" title="拖动调整状态栏宽度 · 双击复位" tabindex="0"></div>
+
         <aside class="panel">
           <div class="card">
             <div class="card-head">
@@ -158,15 +160,44 @@
               <button id="btn-cal" class="btn ghost">!CAL</button>
             </div>
             <div class="motion-row">
-              <label><span>目标 %</span><input id="mv-pos" type="number" min="0" max="100" step="1" value="50" /></label>
-              <label><span>力度 A</span><input id="mv-force" type="number" min="0.05" max="1" step="0.05" placeholder="默认" /></label>
-              <label><span>速度 %</span><input id="mv-speed" type="number" min="5" max="100" step="5" placeholder="默认" /></label>
+              <div class="field">
+                <label for="mv-pos">目标 %</label>
+                <div class="num-box">
+                  <input id="mv-pos" type="number" min="0" max="100" step="1" value="50" inputmode="decimal" />
+                  <span class="stepper" aria-hidden="true">
+                    <button type="button" class="step-btn" data-step-for="mv-pos" data-dir="1" tabindex="-1" title="增大"><svg viewBox="0 0 8 5"><path d="M0.6 4.2 4 0.8l3.4 3.4" /></svg></button>
+                    <button type="button" class="step-btn" data-step-for="mv-pos" data-dir="-1" tabindex="-1" title="减小"><svg viewBox="0 0 8 5"><path d="M0.6 0.8 4 4.2l3.4-3.4" /></svg></button>
+                  </span>
+                </div>
+              </div>
+              <div class="field">
+                <label for="mv-force">力度 A</label>
+                <div class="num-box">
+                  <input id="mv-force" type="number" min="0.05" max="1" step="0.05" placeholder="默认" inputmode="decimal" />
+                  <span class="stepper" aria-hidden="true">
+                    <button type="button" class="step-btn" data-step-for="mv-force" data-dir="1" tabindex="-1" title="增大"><svg viewBox="0 0 8 5"><path d="M0.6 4.2 4 0.8l3.4 3.4" /></svg></button>
+                    <button type="button" class="step-btn" data-step-for="mv-force" data-dir="-1" tabindex="-1" title="减小"><svg viewBox="0 0 8 5"><path d="M0.6 0.8 4 4.2l3.4-3.4" /></svg></button>
+                  </span>
+                </div>
+              </div>
+              <div class="field">
+                <label for="mv-speed">速度 %</label>
+                <div class="num-box">
+                  <input id="mv-speed" type="number" min="5" max="100" step="5" placeholder="默认" inputmode="decimal" />
+                  <span class="stepper" aria-hidden="true">
+                    <button type="button" class="step-btn" data-step-for="mv-speed" data-dir="1" tabindex="-1" title="增大"><svg viewBox="0 0 8 5"><path d="M0.6 4.2 4 0.8l3.4 3.4" /></svg></button>
+                    <button type="button" class="step-btn" data-step-for="mv-speed" data-dir="-1" tabindex="-1" title="减小"><svg viewBox="0 0 8 5"><path d="M0.6 0.8 4 4.2l3.4-3.4" /></svg></button>
+                  </span>
+                </div>
+              </div>
               <button id="btn-move" class="btn action violet">运动 &gt;</button>
             </div>
             <div id="ctrl-note" class="ctrl-note">未连接</div>
           </div>
         </aside>
       </main>
+
+      <div id="split-log" class="splitter splitter-h" role="separator" aria-orientation="horizontal" aria-label="调整日志面板高度" title="拖动调整日志高度 · 双击复位" tabindex="0"></div>
 
       <section class="logwrap">
         <div class="log-head">
