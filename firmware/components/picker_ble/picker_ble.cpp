@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <cstring>
 
+#include "esp_bt.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_mac.h"
@@ -33,12 +34,20 @@ namespace picker
             constexpr size_t kLineMax = 64;
             constexpr size_t kReplyQueueDepth = 8;
             constexpr size_t kReplyLineMax = 224;
+            constexpr size_t kTelemetryQueueDepth = 8;
+            constexpr size_t kTelemetryMaxBytes = 24;
+            constexpr uint8_t kStreamHzDefault = 20;
+            constexpr uint8_t kStreamHzMin = 5;
+            constexpr uint8_t kStreamHzMax = 50;
+            constexpr uint32_t kNotifyReplyBit = 0x01;
+            constexpr uint32_t kNotifyTelemetryBit = 0x02;
             constexpr UBaseType_t kTxTaskPriority = 6;
             constexpr uint32_t kTxTaskStack = 3072;
             constexpr uint8_t kDefaultMtu = 23;
             constexpr uint16_t kConnIntervalMin = 12;
             constexpr uint16_t kConnIntervalMax = 24;
-            constexpr uint16_t kConnSupervisionTimeout = 200;
+            constexpr uint16_t kConnSupervisionTimeout = 400;
+            constexpr esp_power_level_t kTxPowerLevel = ESP_PWR_LVL_P12;
 
             const ble_uuid128_t kServiceUuid = BLE_UUID128_INIT(
                 0x72, 0x65, 0x6b, 0x63, 0x69, 0x70, 0x3e, 0x8c, 0x11, 0x4a, 0x01, 0x00, 0x08, 0x28, 0x1e, 0x7b);
@@ -57,6 +66,12 @@ namespace picker
                 char text[kReplyLineMax];
             };
 
+            struct TelemetryItem
+            {
+                uint8_t length;
+                uint8_t data[kTelemetryMaxBytes];
+            };
+
             char deviceName[24] = {};
             uint8_t deviceMac[6] = {};
             uint8_t ownAddrType = 0;
@@ -65,11 +80,18 @@ namespace picker
             uint16_t connHandle = BLE_HS_CONN_HANDLE_NONE;
             uint8_t mtuValue = kDefaultMtu;
             bool replySubscribed = false;
+            bool telemetrySubscribed = false;
+            uint8_t streamHzValue = kStreamHzDefault;
             LineHandler lineHandler = nullptr;
+            TaskHandle_t txTaskHandle = nullptr;
 
             StaticQueue_t replyQueueStorage = {};
             uint8_t replyQueueBuffer[kReplyQueueDepth * sizeof(ReplyItem)] = {};
             QueueHandle_t replyQueue = nullptr;
+
+            StaticQueue_t telemetryQueueStorage = {};
+            uint8_t telemetryQueueBuffer[kTelemetryQueueDepth * sizeof(TelemetryItem)] = {};
+            QueueHandle_t telemetryQueue = nullptr;
 
             void logHeap(const char* _stage)
             {
@@ -109,6 +131,36 @@ namespace picker
                 if (xQueueSend(replyQueue, &item, 0) != pdTRUE)
                 {
                     ESP_LOGW(kTag, "reply queue full");
+                    return;
+                }
+                if (txTaskHandle != nullptr)
+                {
+                    xTaskNotify(txTaskHandle, kNotifyReplyBit, eSetBits);
+                }
+            }
+
+            void enqueueTelemetry(const uint8_t* _frame, size_t _length)
+            {
+                if (_frame == nullptr || _length == 0 || _length > kTelemetryMaxBytes || telemetryQueue == nullptr)
+                {
+                    return;
+                }
+                if (connHandle == BLE_HS_CONN_HANDLE_NONE || !telemetrySubscribed)
+                {
+                    return;
+                }
+                TelemetryItem item = {};
+                item.length = static_cast<uint8_t>(_length);
+                memcpy(item.data, _frame, _length);
+                if (xQueueSend(telemetryQueue, &item, 0) != pdTRUE)
+                {
+                    TelemetryItem dropped = {};
+                    xQueueReceive(telemetryQueue, &dropped, 0);
+                    xQueueSend(telemetryQueue, &item, 0);
+                }
+                if (txTaskHandle != nullptr)
+                {
+                    xTaskNotify(txTaskHandle, kNotifyTelemetryBit, eSetBits);
                 }
             }
 
@@ -285,6 +337,7 @@ namespace picker
                         connHandle = _event->connect.conn_handle;
                         mtuValue = kDefaultMtu;
                         replySubscribed = false;
+                        telemetrySubscribed = false;
                         ESP_LOGI(kTag, "connected handle=%u", static_cast<unsigned>(connHandle));
                         ble_gattc_exchange_mtu(connHandle, nullptr, nullptr);
                         struct ble_gap_upd_params params = {};
@@ -305,6 +358,7 @@ namespace picker
                     connHandle = BLE_HS_CONN_HANDLE_NONE;
                     mtuValue = kDefaultMtu;
                     replySubscribed = false;
+                    telemetrySubscribed = false;
                     startAdvertising();
                     break;
                 case BLE_GAP_EVENT_SUBSCRIBE:
@@ -315,10 +369,17 @@ namespace picker
                     {
                         replySubscribed = _event->subscribe.cur_notify != 0;
                     }
+                    if (_event->subscribe.attr_handle == telemetryValHandle)
+                    {
+                        telemetrySubscribed = _event->subscribe.cur_notify != 0;
+                    }
                     break;
                 case BLE_GAP_EVENT_MTU:
                     mtuValue = static_cast<uint8_t>(_event->mtu.value);
                     ESP_LOGI(kTag, "mtu=%u", static_cast<unsigned>(_event->mtu.value));
+                    break;
+                case BLE_GAP_EVENT_CONN_UPDATE:
+                    ESP_LOGI(kTag, "conn update status=%d", _event->conn_update.status);
                     break;
                 case BLE_GAP_EVENT_ADV_COMPLETE:
                     if (connHandle == BLE_HS_CONN_HANDLE_NONE)
@@ -344,40 +405,75 @@ namespace picker
                 ESP_LOGW(kTag, "host reset reason=%d", _reason);
             }
 
+            void sendReplyItem(const ReplyItem& _item)
+            {
+                if (connHandle == BLE_HS_CONN_HANDLE_NONE || !replySubscribed)
+                {
+                    return;
+                }
+                const uint16_t chunkMax = (mtuValue > 3) ? static_cast<uint16_t>(mtuValue - 3) : 20;
+                uint16_t offset = 0;
+                while (offset < _item.length)
+                {
+                    uint16_t chunk = static_cast<uint16_t>(_item.length - offset);
+                    if (chunk > chunkMax)
+                    {
+                        chunk = chunkMax;
+                    }
+                    struct os_mbuf* fragment = ble_hs_mbuf_from_flat(_item.text + offset, chunk);
+                    if (fragment == nullptr)
+                    {
+                        break;
+                    }
+                    const int rc = ble_gatts_notify_custom(connHandle, replyValHandle, fragment);
+                    if (rc != 0)
+                    {
+                        ESP_LOGW(kTag, "notify failed rc=%d", rc);
+                        break;
+                    }
+                    offset = static_cast<uint16_t>(offset + chunk);
+                }
+            }
+
+            void sendTelemetryItem(const TelemetryItem& _item)
+            {
+                if (connHandle == BLE_HS_CONN_HANDLE_NONE || !telemetrySubscribed)
+                {
+                    return;
+                }
+                struct os_mbuf* fragment = ble_hs_mbuf_from_flat(_item.data, _item.length);
+                if (fragment == nullptr)
+                {
+                    return;
+                }
+                const int rc = ble_gatts_notify_custom(connHandle, telemetryValHandle, fragment);
+                if (rc != 0)
+                {
+                    ESP_LOGW(kTag, "telemetry notify failed rc=%d", rc);
+                }
+            }
+
             void txTask(void*)
             {
-                ReplyItem item = {};
+                ReplyItem reply = {};
+                TelemetryItem telemetry = {};
                 while (true)
                 {
-                    if (xQueueReceive(replyQueue, &item, portMAX_DELAY) != pdTRUE)
+                    uint32_t bits = 0;
+                    xTaskNotifyWait(0, 0xFFFFFFFF, &bits, portMAX_DELAY);
+                    if ((bits & kNotifyReplyBit) != 0)
                     {
-                        continue;
+                        while (xQueueReceive(replyQueue, &reply, 0) == pdTRUE)
+                        {
+                            sendReplyItem(reply);
+                        }
                     }
-                    if (connHandle == BLE_HS_CONN_HANDLE_NONE || !replySubscribed)
+                    if ((bits & kNotifyTelemetryBit) != 0)
                     {
-                        continue;
-                    }
-                    const uint16_t chunkMax = (mtuValue > 3) ? static_cast<uint16_t>(mtuValue - 3) : 20;
-                    uint16_t offset = 0;
-                    while (offset < item.length)
-                    {
-                        uint16_t chunk = static_cast<uint16_t>(item.length - offset);
-                        if (chunk > chunkMax)
+                        while (xQueueReceive(telemetryQueue, &telemetry, 0) == pdTRUE)
                         {
-                            chunk = chunkMax;
+                            sendTelemetryItem(telemetry);
                         }
-                        struct os_mbuf* fragment = ble_hs_mbuf_from_flat(item.text + offset, chunk);
-                        if (fragment == nullptr)
-                        {
-                            break;
-                        }
-                        const int rc = ble_gatts_notify_custom(connHandle, replyValHandle, fragment);
-                        if (rc != 0)
-                        {
-                            ESP_LOGW(kTag, "notify failed rc=%d", rc);
-                            break;
-                        }
-                        offset = static_cast<uint16_t>(offset + chunk);
                     }
                 }
             }
@@ -404,6 +500,26 @@ namespace picker
             return formatInfoText(_buffer, _size);
         }
 
+        void sendTelemetry(const uint8_t* _frame, size_t _length)
+        {
+            enqueueTelemetry(_frame, _length);
+        }
+
+        uint8_t streamHz()
+        {
+            return streamHzValue;
+        }
+
+        bool setStreamHz(uint8_t _hz)
+        {
+            if (_hz != 0 && (_hz < kStreamHzMin || _hz > kStreamHzMax))
+            {
+                return false;
+            }
+            streamHzValue = _hz;
+            return true;
+        }
+
         bool begin(LineHandler _onLine)
         {
             lineHandler = _onLine;
@@ -411,8 +527,10 @@ namespace picker
             snprintf(deviceName, sizeof(deviceName), "%s%02X%02X%02X", kNamePrefix, deviceMac[3], deviceMac[4], deviceMac[5]);
 
             replyQueue = xQueueCreateStatic(kReplyQueueDepth, sizeof(ReplyItem), replyQueueBuffer, &replyQueueStorage);
-            if (replyQueue == nullptr ||
-                xTaskCreatePinnedToCore(txTask, "bletx", kTxTaskStack, nullptr, kTxTaskPriority, nullptr, 0) != pdPASS)
+            telemetryQueue = xQueueCreateStatic(kTelemetryQueueDepth, sizeof(TelemetryItem), telemetryQueueBuffer,
+                                                &telemetryQueueStorage);
+            if (replyQueue == nullptr || telemetryQueue == nullptr ||
+                xTaskCreatePinnedToCore(txTask, "bletx", kTxTaskStack, nullptr, kTxTaskPriority, &txTaskHandle, 0) != pdPASS)
             {
                 ESP_LOGE(kTag, "tx task unavailable");
                 return false;
@@ -424,6 +542,12 @@ namespace picker
             {
                 ESP_LOGE(kTag, "nimble init failed: %d", initResult);
                 return false;
+            }
+            const esp_err_t txDefault = esp_ble_tx_power_set(ESP_BLE_PWR_TYPE_DEFAULT, kTxPowerLevel);
+            const esp_err_t txAdv = esp_ble_tx_power_set(ESP_BLE_PWR_TYPE_ADV, kTxPowerLevel);
+            if (txDefault != ESP_OK || txAdv != ESP_OK)
+            {
+                ESP_LOGW(kTag, "tx power set failed: default=%d adv=%d", txDefault, txAdv);
             }
             ble_hs_cfg.sync_cb = onSync;
             ble_hs_cfg.reset_cb = onReset;

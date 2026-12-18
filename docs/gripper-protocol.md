@@ -103,7 +103,8 @@
 | `#SAVE` | 整套夹爪配置写 NVS，`Saved ok` / `error save failed`（不含 `led*` 四个键，它们各自立即落盘） |
 | `#RESET` | 夹爪参数恢复默认（含标定字段，随后回到未标定阻塞态；仅 RAM，不自动落盘），`Reset ok` |
 | `#NODE` | `ok node=<N>`（配置字段；`#CAN` 里的 `node=` 才是 TWAI 实际节点号） |
-| `#INFO` | `ok proto=1 fw=<版本> name=<BLE 广播名> mac=<BT MAC> imu=<0\|1>` |
+| `#INFO` | `ok proto=1 fw=<版本> name=<BLE 广播名> mac=<BT MAC> imu=<0\|1> stream=<hz>` |
+| `#STREAM [hz]` | 无参查询遥测流频率 `ok stream=<hz>`；带参设置，`0` 停发，`5-50` 有效，`error stream range` 越界；默认 20 |
 | `#CAN` | `ok can run=<0\|1> busoff=<0\|1> node=<N> rx=<..> tx=<..> err=<..> rej=<..> short=<..>` |
 | `#CAN <id>` | 切节点号（1–15）并立即重启 TWAI；`ok can restarted`，越界 `error node out of range` |
 | `#LED`（参数不足 3 个） | 灯环状态：`ok leds=<N> peak=<..> ma=<..> off=<..> rev=<0\|1> mode=<..> reason=<..> manual=<0\|1>` |
@@ -204,10 +205,63 @@ NimBLE 外设，单连接；广播名 `EasyPicker-<BT MAC 后 3 字节 hex>`（�
 | 服务 | `7b1e2808-0001-4a11-8c3e-7069636b6572` | — | 主服务 |
 | `cmd` | `7b1e2808-0002-4a11-8c3e-7069636b6572` | Write / Write Without Response | 一次 ATT 写入 = 一条指令，≤ 63 字节，末尾 `\r`/`\n` 自动剥掉；空写入忽略 |
 | `reply` | `7b1e2808-0003-4a11-8c3e-7069636b6572` | Notify | UTF-8 文本行，每条以 `\n` 结尾；超过 `MTU-3`（MTU 默认 23，协商到 247 后为 244）自动分段，接收端按 `\n` 重新拼行 |
-| `telemetry` | `7b1e2808-0004-4a11-8c3e-7069636b6572` | Notify | 18 字节二进制帧（状态 20 Hz / 姿态 20 Hz / 同步 1 Hz） |
+| `telemetry` | `7b1e2808-0004-4a11-8c3e-7069636b6572` | Notify | 二进制遥测帧，状态 / 姿态各 `#STREAM` Hz，同步 1 Hz（见第 9 节） |
 | `info` | `7b1e2808-0005-4a11-8c3e-7069636b6572` | Read | `name=<广播名> mac=<BT MAC>` |
 
 - 指令集与串口完全一致；BLE 上只接受 `!` / `#` / `>` 三类，调试命令等其它行回 `error syntax`。
 - 超长（≥ 64 字节）回 `error line too long`；队列已满（16 深）回 `error busy queue full`；关闭 notify 订阅期间产生的同步回复直接丢弃。
 - 回复路由：同步回复（`ok ...` / `error ...`）只发回发起该指令的通道；异步事件（`ok pos ...`、`Homed ok ...` 等）广播到所有已注册通道（串口 + BLE）。串口的 `ESP_LOG` 日志不上 BLE。
 - 串口与 BLE 可同时发送，全部进入同一条命令队列串行执行。
+
+
+---
+
+## 9. 遥测帧（BLE `telemetry` Notify）
+
+二进制小端（little-endian），定长单包（≤ 18 B，默认 MTU 23 也不拆包）。`#STREAM` 为 0 或未订阅 CCCD 时不发。
+
+帧头：
+
+| 偏移 | 类型 | 内容 |
+| --- | --- | --- |
+| 0 | u8 | `type`：`0x01` 状态、`0x02` 姿态、`0x03` 同步/心跳；未知 type 忽略 |
+| 1 | u8 | `seq`：同 type 递增，回绕 256（丢帧用 seq 跳变判断） |
+| 2 | u16 | `uptimeLow16`：`esp_timer_get_time()/1000` 低 16 位（ms） |
+
+**状态帧 `0x01`（18 B）**
+
+| 偏移 | 类型 | 内容 |
+| --- | --- | --- |
+| 4 | u8 | `state`（低 4 位）+ `object`（高 4 位） |
+| 5 | u8 | `flags`：bit0 已标定行程、bit1 电角度零点就绪、bit2 处于阻塞、bit3 IMU 有效 |
+| 6 | u8 | `fault` 故障码（同 `#STATUS` 最后一列） |
+| 7 | u8 | `blockReason`（同 1 节取值） |
+| 8 | u16 | `opening × 100`（0.01 %） |
+| 10 | i16 | `current × 1000`（mA） |
+| 12 | u16 | `force × 100`（0.01 N） |
+| 14 | u16 | `bus × 1000`（mV） |
+| 16 | i16 | `temp × 100`（0.01 °C） |
+
+**姿态帧 `0x02`（18 B）**
+
+| 偏移 | 类型 | 内容 |
+| --- | --- | --- |
+| 4 | i16 | `roll × 100`（0.01°） |
+| 6 | i16 | `pitch × 100`（0.01°） |
+| 8 | i16 | `yaw × 100`（0.01°，相对量，无磁力计会慢漂） |
+| 10 | i16 | `gyroX × 10`（0.1 °/s，未扣零偏的原始读数） |
+| 12 | i16 | `gyroY × 10` |
+| 14 | i16 | `gyroZ × 10` |
+| 16 | u16 | `accelMag × 100`（0.01 m/s²） |
+
+**同步帧 `0x03`（8 B，1 Hz）**
+
+| 偏移 | 类型 | 内容 |
+| --- | --- | --- |
+| 0 | u8 | `0x03` |
+| 1 | u8 | `seq` |
+| 2 | u32 | `uptimeMs` 全 32 位（ms，约 49.7 天回绕） |
+| 6 | u8 | `streamHz` 当前遥测频率 |
+| 7 | u8 | `flags`（同位定义同状态帧） |
+
+**时间还原**：同一 type 用相邻帧低 16 位差值 `(u16)(newLow16 - lastLow16)` 累加还原 32 位设备时间（帧间隔 < 65.5 s 成立）；首帧或间隔过大时等下一帧 `0x03` 对齐完整 32 位时间。主机时钟偏移取最近若干帧 `(接收时刻 - 设备采样时刻)` 的滑动最小值，缓慢向上跟踪晶振漂移；超过 1.5-2 s 无同步帧视为数据过期。

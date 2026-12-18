@@ -312,10 +312,30 @@ namespace picker
                     ble::formatInfo(bleInfo, sizeof(bleInfo));
                     const esp_app_desc_t* desc = esp_app_get_description();
                     char line[kReplyMax];
-                    snprintf(line, sizeof(line), "ok proto=1 fw=%s %s imu=%u",
+                    snprintf(line, sizeof(line), "ok proto=1 fw=%s %s imu=%u stream=%u",
                              desc != nullptr ? desc->version : "unknown",
                              bleInfo,
-                             imu::isPresent() ? 1u : 0u);
+                             imu::isPresent() ? 1u : 0u,
+                             static_cast<unsigned>(ble::streamHz()));
+                    respond(line);
+                    return;
+                }
+                if (strcmp(_keyword, "STREAM") == 0)
+                {
+                    float values[1] = {};
+                    const int count = readFloats(_args, values, 1);
+                    if (count >= 1)
+                    {
+                        const int requested = static_cast<int>(values[0]);
+                        if (requested < 0 || requested > 255 ||
+                            !ble::setStreamHz(static_cast<uint8_t>(requested)))
+                        {
+                            respond("error stream range");
+                            return;
+                        }
+                    }
+                    char line[32];
+                    snprintf(line, sizeof(line), "ok stream=%u", static_cast<unsigned>(ble::streamHz()));
                     respond(line);
                     return;
                 }

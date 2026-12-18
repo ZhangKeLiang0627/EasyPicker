@@ -1791,11 +1791,155 @@ namespace
         }
     }
 
+    constexpr uint8_t kTelemetryStatusType = 0x01;
+    constexpr uint8_t kTelemetryAttitudeType = 0x02;
+    constexpr uint8_t kTelemetrySyncType = 0x03;
+    constexpr size_t kTelemetryFrameBytes = 18;
+    constexpr size_t kTelemetrySyncBytes = 8;
+    constexpr uint32_t kTelemetrySyncPeriodUs = 1000000;
+    constexpr float kGravityMs2 = 9.80665f;
+    constexpr uint8_t kFlagCalibrated = 0x01;
+    constexpr uint8_t kFlagFocReady = 0x02;
+    constexpr uint8_t kFlagBlocked = 0x04;
+    constexpr uint8_t kFlagImuValid = 0x08;
+
+    void writeU16Le(uint8_t* _out, uint16_t _value)
+    {
+        _out[0] = static_cast<uint8_t>(_value & 0xFF);
+        _out[1] = static_cast<uint8_t>(_value >> 8);
+    }
+
+    void writeU32Le(uint8_t* _out, uint32_t _value)
+    {
+        _out[0] = static_cast<uint8_t>(_value & 0xFF);
+        _out[1] = static_cast<uint8_t>((_value >> 8) & 0xFF);
+        _out[2] = static_cast<uint8_t>((_value >> 16) & 0xFF);
+        _out[3] = static_cast<uint8_t>((_value >> 24) & 0xFF);
+    }
+
+    void writeI16Le(uint8_t* _out, int16_t _value)
+    {
+        writeU16Le(_out, static_cast<uint16_t>(_value));
+    }
+
+    uint16_t scaleUnsigned(float _value, float _scale)
+    {
+        const float scaled = _value * _scale;
+        if (!(scaled > 0.0f))
+        {
+            return 0;
+        }
+        if (scaled > 65535.0f)
+        {
+            return 65535;
+        }
+        return static_cast<uint16_t>(lroundf(scaled));
+    }
+
+    int16_t scaleSigned(float _value, float _scale)
+    {
+        const float scaled = _value * _scale;
+        if (scaled != scaled)
+        {
+            return 0;
+        }
+        if (scaled > 32767.0f)
+        {
+            return 32767;
+        }
+        if (scaled < -32768.0f)
+        {
+            return -32768;
+        }
+        return static_cast<int16_t>(lroundf(scaled));
+    }
+
+    uint8_t telemetryFlags(const picker::gripper::Status& _status)
+    {
+        uint8_t flags = 0;
+        if (picker::gripper::isCalibrated())
+        {
+            flags |= kFlagCalibrated;
+        }
+        if (picker::gripper::isFocReady())
+        {
+            flags |= kFlagFocReady;
+        }
+        if (_status.block != picker::gripper::BlockReason::none)
+        {
+            flags |= kFlagBlocked;
+        }
+        const picker::imu::Sample attitude = picker::imu::sample();
+        if (picker::imu::isPresent() && attitude.valid)
+        {
+            flags |= kFlagImuValid;
+        }
+        return flags;
+    }
+
+    void writeTelemetryHeader(uint8_t* _frame, uint8_t _type, uint8_t _seq, uint32_t _uptimeMs)
+    {
+        _frame[0] = _type;
+        _frame[1] = _seq;
+        writeU16Le(_frame + 2, static_cast<uint16_t>(_uptimeMs & 0xFFFF));
+    }
+
+    void buildStatusFrame(uint8_t* _frame, uint8_t _seq, uint32_t _uptimeMs)
+    {
+        const picker::gripper::Status status = picker::gripper::status();
+        const float forceN = picker::gripper::forceNewton(status.currentA);
+        const float busV = picker::power::busValid() ? picker::power::busVolts() : 0.0f;
+        writeTelemetryHeader(_frame, kTelemetryStatusType, _seq, _uptimeMs);
+        _frame[4] = static_cast<uint8_t>((static_cast<uint8_t>(status.state) & 0x0F) |
+                                         ((static_cast<uint8_t>(status.object) & 0x0F) << 4));
+        _frame[5] = telemetryFlags(status);
+        _frame[6] = static_cast<uint8_t>(status.fault);
+        _frame[7] = static_cast<uint8_t>(status.block);
+        writeU16Le(_frame + 8, scaleUnsigned(status.openingPercent, 100.0f));
+        writeI16Le(_frame + 10, scaleSigned(status.currentA, 1000.0f));
+        writeU16Le(_frame + 12, scaleUnsigned(forceN, 100.0f));
+        writeU16Le(_frame + 14, scaleUnsigned(busV, 1000.0f));
+        writeI16Le(_frame + 16, scaleSigned(status.temperatureC, 100.0f));
+    }
+
+    void buildAttitudeFrame(uint8_t* _frame, uint8_t _seq, uint32_t _uptimeMs)
+    {
+        const picker::imu::Sample attitude = picker::imu::sample();
+        writeTelemetryHeader(_frame, kTelemetryAttitudeType, _seq, _uptimeMs);
+        writeI16Le(_frame + 4, scaleSigned(attitude.rollDeg, 100.0f));
+        writeI16Le(_frame + 6, scaleSigned(attitude.pitchDeg, 100.0f));
+        writeI16Le(_frame + 8, scaleSigned(attitude.yawDeg, 100.0f));
+        writeI16Le(_frame + 10, scaleSigned(attitude.gyroDps[0], 10.0f));
+        writeI16Le(_frame + 12, scaleSigned(attitude.gyroDps[1], 10.0f));
+        writeI16Le(_frame + 14, scaleSigned(attitude.gyroDps[2], 10.0f));
+        const float accelMagMs2 = sqrtf(attitude.accelG[0] * attitude.accelG[0] +
+                                        attitude.accelG[1] * attitude.accelG[1] +
+                                        attitude.accelG[2] * attitude.accelG[2]) * kGravityMs2;
+        writeU16Le(_frame + 16, scaleUnsigned(accelMagMs2, 100.0f));
+    }
+
+    void buildSyncFrame(uint8_t* _frame, uint8_t _seq, uint32_t _uptimeMs)
+    {
+        const picker::gripper::Status status = picker::gripper::status();
+        _frame[0] = kTelemetrySyncType;
+        _frame[1] = _seq;
+        writeU32Le(_frame + 2, _uptimeMs);
+        _frame[6] = picker::ble::streamHz();
+        _frame[7] = telemetryFlags(status);
+    }
+
     void pickerTask(void*)
     {
         picker::gripper::State lastState = picker::gripper::State::disabled;
         picker::gripper::ObjectStatus lastObject = picker::gripper::ObjectStatus::atTarget;
         picker::gripper::FaultCode lastFault = picker::gripper::FaultCode::none;
+        uint8_t statusSeq = 0;
+        uint8_t attitudeSeq = 0;
+        uint8_t syncSeq = 0;
+        uint8_t lastStreamHz = 0;
+        uint32_t statusNextUs = 0;
+        uint32_t attitudeNextUs = 0;
+        uint32_t syncNextUs = 0;
 
         while (true)
         {
@@ -1863,6 +2007,64 @@ namespace
                 }
             }
             picker::led::setProgress(live.openingPercent);
+
+            const uint32_t telemetryNowUs = static_cast<uint32_t>(esp_timer_get_time());
+            const uint32_t telemetryNowMs = telemetryNowUs / 1000;
+            const uint8_t streamHzNow = picker::ble::streamHz();
+            if (streamHzNow == 0)
+            {
+                lastStreamHz = 0;
+                statusNextUs = 0;
+                attitudeNextUs = 0;
+                syncNextUs = 0;
+            }
+            else
+            {
+                const uint32_t periodUs = 1000000u / streamHzNow;
+                if (streamHzNow != lastStreamHz)
+                {
+                    lastStreamHz = streamHzNow;
+                    statusNextUs = telemetryNowUs;
+                    attitudeNextUs = telemetryNowUs;
+                    syncNextUs = telemetryNowUs;
+                }
+                if (static_cast<int32_t>(telemetryNowUs - statusNextUs) >= 0)
+                {
+                    statusNextUs += periodUs;
+                    if (static_cast<int32_t>(telemetryNowUs - statusNextUs) > static_cast<int32_t>(periodUs * 4))
+                    {
+                        statusNextUs = telemetryNowUs + periodUs;
+                    }
+                    uint8_t frame[kTelemetryFrameBytes] = {};
+                    buildStatusFrame(frame, statusSeq, telemetryNowMs);
+                    ++statusSeq;
+                    picker::ble::sendTelemetry(frame, sizeof(frame));
+                }
+                if (static_cast<int32_t>(telemetryNowUs - attitudeNextUs) >= 0)
+                {
+                    attitudeNextUs += periodUs;
+                    if (static_cast<int32_t>(telemetryNowUs - attitudeNextUs) > static_cast<int32_t>(periodUs * 4))
+                    {
+                        attitudeNextUs = telemetryNowUs + periodUs;
+                    }
+                    uint8_t frame[kTelemetryFrameBytes] = {};
+                    buildAttitudeFrame(frame, attitudeSeq, telemetryNowMs);
+                    ++attitudeSeq;
+                    picker::ble::sendTelemetry(frame, sizeof(frame));
+                }
+                if (static_cast<int32_t>(telemetryNowUs - syncNextUs) >= 0)
+                {
+                    syncNextUs += kTelemetrySyncPeriodUs;
+                    if (static_cast<int32_t>(telemetryNowUs - syncNextUs) > static_cast<int32_t>(kTelemetrySyncPeriodUs * 4))
+                    {
+                        syncNextUs = telemetryNowUs + kTelemetrySyncPeriodUs;
+                    }
+                    uint8_t frame[kTelemetrySyncBytes] = {};
+                    buildSyncFrame(frame, syncSeq, telemetryNowMs);
+                    ++syncSeq;
+                    picker::ble::sendTelemetry(frame, sizeof(frame));
+                }
+            }
 
             vTaskDelay(pdMS_TO_TICKS(10));
         }
