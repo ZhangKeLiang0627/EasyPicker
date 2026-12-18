@@ -26,6 +26,7 @@
 #include "picker_imu.h"
 #include "picker_can.h"
 #include "picker_power.h"
+#include "picker_ble.h"
 
 namespace
 {
@@ -2163,6 +2164,11 @@ extern "C" void app_main(void)
             picker::led::setMode(picker::led::Mode::blocked, ledReason(reason));
             ESP_LOGW(kTag, "start-up self-check blocked: reason=%u", static_cast<unsigned>(reason));
         }
+    }
+
+    if (!picker::ble::begin())
+    {
+        ESP_LOGW(kTag, "ble unavailable");
     }
 
     xTaskCreatePinnedToCore(focTask, "foc", 8192, nullptr, 20, &focTaskHandle, 1);
