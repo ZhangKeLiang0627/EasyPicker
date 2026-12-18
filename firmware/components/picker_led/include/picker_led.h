@@ -43,5 +43,10 @@ namespace picker
         bool applyParameter(const char* _key, float _value, float* _applied);
 
         size_t formatInfo(char* _buffer, size_t _size);
+
+        // Copies the latest rendered ring frame into _rgb (3 bytes per LED, RGB in
+        // physical strip order after offset/reverse mapping). Returns the LED count
+        // copied, or 0 when the ring is not ready / insufficient capacity.
+        uint16_t readFrame(uint8_t* _rgb, uint16_t _maxLeds);
     }
 }

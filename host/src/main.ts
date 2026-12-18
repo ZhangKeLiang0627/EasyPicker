@@ -274,6 +274,7 @@ function resetTelemetryState(): void {
   refQuat = null;
   chart?.clear();
   twin?.setStatus(null);
+  twin?.setLedFrame(null);
   el.stStream.textContent = "— Hz";
   el.stState.textContent = "disabled";
   el.stState.className = "state-badge";
@@ -377,6 +378,8 @@ function feedTelemetryHex(hex: string, tsUnix: number): void {
       telemetry.attitude = frame;
       telemetry.lastAttTs = nowPerf;
       applyAttitude(frame);
+    } else if (frame.kind === "led") {
+      twin?.setLedFrame(frame);
     } else {
       telemetry.sync = frame;
       telemetry.lastSyncTs = nowPerf;
@@ -823,6 +826,13 @@ function renderDevices(devices: DeviceInfo[]): void {
 
 // ---------------------------------------------------------------- wires
 
+function dismissBootScreen(): void {
+  const boot = document.getElementById("boot-screen");
+  if (!boot) return;
+  boot.classList.add("done");
+  window.setTimeout(() => boot.remove(), 380);
+}
+
 async function boot(): Promise<void> {
   try {
     chart = new StripChart(el.chart);
@@ -842,6 +852,7 @@ async function boot(): Promise<void> {
   updateControlState();
   tick();
   setInterval(tick, 100);
+  dismissBootScreen();
 
   logLine("sys", "EasyPicker Twin v0.1.0 就绪 · 协议 proto=1");
   if (!bridge.isTauri) {

@@ -4,10 +4,18 @@ import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
-import type { StatusFrame } from "./proto";
+import type { LedFrame, StatusFrame } from "./proto";
 
 const GRIP_TRAVEL_MM = 24.1;
 const PINION_PITCH_RADIUS_MM = 7.2;
+
+// RGB-Ring: 24 LEDs evenly spaced on the strip PCB (measured from the STEP assembly).
+// CAD angle -90° - 15°·i at radius 21.22 mm, z = -13.56 mm; glTF maps (x, y, z) -> (x, z, -y).
+const RING_LED_COUNT = 24;
+const RING_LED_RADIUS_MM = 21.22;
+const RING_LED_Y_MM = -13.56;
+const RING_LED_START_DEG = -90;
+const RING_LED_STEP_DEG = -15;
 
 const HOME_CAMERA = new THREE.Vector3(168, 138, 236);
 const HOME_TARGET = new THREE.Vector3(0, 58, 0);
@@ -25,6 +33,7 @@ const SENSOR_TO_MODEL = new THREE.Quaternion().setFromRotationMatrix(
 export interface Twin {
   setStatus(status: StatusFrame | null): void;
   setAttitude(frame: { roll: number; pitch: number; yaw: number } | null): void;
+  setLedFrame(frame: LedFrame | null): void;
   setReference(): void;
   resetView(): void;
   setStale(stale: boolean): void;
@@ -90,10 +99,16 @@ export async function createTwin(container: HTMLElement): Promise<Twin> {
   const gltf = await new GLTFLoader().loadAsync(assetUrl);
   modelOffset.add(gltf.scene);
 
-  const found: { gripL: THREE.Mesh | null; gripR: THREE.Mesh | null; gear: THREE.Mesh | null } = {
+  const found: {
+    gripL: THREE.Mesh | null;
+    gripR: THREE.Mesh | null;
+    gear: THREE.Mesh | null;
+    ring: THREE.Mesh | null;
+  } = {
     gripL: null,
     gripR: null,
     gear: null,
+    ring: null,
   };
   gltf.scene.traverse((object) => {
     const mesh = object as THREE.Mesh;
@@ -101,12 +116,117 @@ export async function createTwin(container: HTMLElement): Promise<Twin> {
     if (mesh.name === "gripL") found.gripL = mesh;
     else if (mesh.name === "gripR") found.gripR = mesh;
     else if (mesh.name === "gear") found.gear = mesh;
+    else if (mesh.name === "ring") found.ring = mesh;
   });
   if (!found.gripL || !found.gripR || !found.gear) {
     console.warn("twin: expected nodes missing in GLB", found);
   }
-  // Debug handle for the dev console / automated checks.
-  (window as unknown as Record<string, unknown>).__twinDebug = { scene, camera, controls, glbScene: gltf.scene };
+
+  // RGB-Ring shell: frosted diffuser band around the 24 LEDs; LED colours come
+  // from telemetry frame 0x04 (picker_led's rendered frame).
+  let ringShellMaterial: THREE.MeshStandardMaterial | null = null;
+  if (found.ring) {
+    ringShellMaterial = new THREE.MeshStandardMaterial({
+      color: 0x4a5260,
+      roughness: 0.3,
+      metalness: 0.0,
+      transparent: true,
+      opacity: 0.42,
+      depthWrite: false,
+      emissive: new THREE.Color(0x000000),
+      emissiveIntensity: 1.0,
+    });
+    found.ring.material = ringShellMaterial;
+    found.ring.renderOrder = 2;
+  }
+
+  function ringLedPosition(index: number, radius = RING_LED_RADIUS_MM): THREE.Vector3 {
+    const deg = RING_LED_START_DEG + RING_LED_STEP_DEG * index;
+    const a = (deg * Math.PI) / 180;
+    return new THREE.Vector3(radius * Math.cos(a), RING_LED_Y_MM, -radius * Math.sin(a));
+  }
+
+  const glowCanvas = document.createElement("canvas");
+  glowCanvas.width = glowCanvas.height = 64;
+  const glowCtx = glowCanvas.getContext("2d");
+  if (glowCtx) {
+    const gradient = glowCtx.createRadialGradient(32, 32, 0, 32, 32, 32);
+    gradient.addColorStop(0, "rgba(255,255,255,1)");
+    gradient.addColorStop(0.35, "rgba(255,255,255,0.55)");
+    gradient.addColorStop(1, "rgba(255,255,255,0)");
+    glowCtx.fillStyle = gradient;
+    glowCtx.fillRect(0, 0, 64, 64);
+  }
+  const glowTexture = new THREE.CanvasTexture(glowCanvas);
+  glowTexture.colorSpace = THREE.SRGBColorSpace;
+
+  const ledGroup = new THREE.Group();
+  ledGroup.name = "ringLeds";
+  gltf.scene.add(ledGroup);
+  const ledGeometry = new THREE.SphereGeometry(1.3, 12, 8);
+  const ledMaterials: THREE.MeshBasicMaterial[] = [];
+  const glowMaterials: THREE.SpriteMaterial[] = [];
+  for (let i = 0; i < RING_LED_COUNT; i++) {
+    const mat = new THREE.MeshBasicMaterial({ color: 0x000000, toneMapped: false });
+    ledMaterials.push(mat);
+    const dot = new THREE.Mesh(ledGeometry, mat);
+    dot.position.copy(ringLedPosition(i));
+    dot.renderOrder = 1;
+    ledGroup.add(dot);
+
+    const glowMat = new THREE.SpriteMaterial({
+      map: glowTexture,
+      color: 0x000000,
+      transparent: true,
+      opacity: 0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    glowMaterials.push(glowMat);
+    const glow = new THREE.Sprite(glowMat);
+    glow.position.copy(ringLedPosition(i, 22.9));
+    glow.scale.set(7.5, 7.5, 1);
+    glow.renderOrder = 3;
+    ledGroup.add(glow);
+  }
+
+  let ledFrame: LedFrame | null = null;
+  const tmpLedColor = new THREE.Color();
+  function applyLedFrame(): void {
+    let sumR = 0;
+    let sumG = 0;
+    let sumB = 0;
+    for (let i = 0; i < RING_LED_COUNT; i++) {
+      let r = 0;
+      let g = 0;
+      let b = 0;
+      if (ledFrame && i < ledFrame.count) {
+        r = ledFrame.rgb[i * 3] ?? 0;
+        g = ledFrame.rgb[i * 3 + 1] ?? 0;
+        b = ledFrame.rgb[i * 3 + 2] ?? 0;
+      }
+      tmpLedColor.setRGB(r / 255, g / 255, b / 255, THREE.SRGBColorSpace);
+      ledMaterials[i]!.color.copy(tmpLedColor);
+      const peak = Math.max(r, g, b) / 255;
+      const glowMat = glowMaterials[i]!;
+      glowMat.color.copy(tmpLedColor);
+      glowMat.opacity = peak > 0 ? 0.18 + 0.8 * peak : 0;
+      sumR += r;
+      sumG += g;
+      sumB += b;
+    }
+    if (ringShellMaterial) {
+      tmpLedColor.setRGB(
+        sumR / (RING_LED_COUNT * 255),
+        sumG / (RING_LED_COUNT * 255),
+        sumB / (RING_LED_COUNT * 255),
+        THREE.SRGBColorSpace,
+      );
+      ringShellMaterial.emissive.copy(tmpLedColor).multiplyScalar(1.6);
+    }
+  }
+  applyLedFrame();
 
   const gripMaterials: THREE.MeshStandardMaterial[] = [];
   for (const mesh of [found.gripL, found.gripR]) {
@@ -170,7 +290,7 @@ export async function createTwin(container: HTMLElement): Promise<Twin> {
     attitudePivot.quaternion.copy(modelQuat);
   }
 
-  return {
+  const api: Twin = {
     setStatus(status: StatusFrame | null): void {
       if (!status) {
         if (found.gripL) found.gripL.position.x = 0;
@@ -196,6 +316,11 @@ export async function createTwin(container: HTMLElement): Promise<Twin> {
       else if (status.state === 2 || status.state === 5) glow = 0.07;
       if (status.object === 1 || status.object === 2) glow = Math.max(glow, 0.28);
       glowLevel = glow;
+    },
+
+    setLedFrame(frame: LedFrame | null): void {
+      ledFrame = frame;
+      applyLedFrame();
     },
 
     setAttitude(frame: { roll: number; pitch: number; yaw: number } | null): void {
@@ -224,4 +349,14 @@ export async function createTwin(container: HTMLElement): Promise<Twin> {
       // Visual dimming is handled with CSS classes on the viewport (keeps last real frame).
     },
   };
+  // Debug handle for the dev console / automated checks.
+  (window as unknown as Record<string, unknown>).__twinDebug = {
+    scene,
+    camera,
+    controls,
+    glbScene: gltf.scene,
+    api,
+    ring: found.ring,
+  };
+  return api;
 }

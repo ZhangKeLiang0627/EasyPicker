@@ -35,7 +35,7 @@ namespace picker
             constexpr size_t kReplyQueueDepth = 8;
             constexpr size_t kReplyLineMax = 224;
             constexpr size_t kTelemetryQueueDepth = 8;
-            constexpr size_t kTelemetryMaxBytes = 24;
+            constexpr size_t kTelemetryMaxBytes = 200;
             constexpr uint8_t kStreamHzDefault = 20;
             constexpr uint8_t kStreamHzMin = 5;
             constexpr uint8_t kStreamHzMax = 50;
@@ -146,7 +146,7 @@ namespace picker
                 {
                     return;
                 }
-                if (connHandle == BLE_HS_CONN_HANDLE_NONE || !telemetrySubscribed)
+                if (connHandle == BLE_HS_CONN_HANDLE_NONE || !telemetrySubscribed || _length + 3 > mtuValue)
                 {
                     return;
                 }

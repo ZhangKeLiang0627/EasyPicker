@@ -6,7 +6,7 @@ use futures::StreamExt;
 use serde::Serialize;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager as _, State};
 use uuid::Uuid;
 
 const UUID_CMD: &str = "7b1e2808-0002-4a11-8c3e-7069636b6572";
@@ -406,6 +406,27 @@ pub fn run() {
             ble_disconnect,
             recording_save
         ])
+        // The window starts hidden (backgroundColor matches the app) and is revealed
+        // only once the page has loaded, so cold starts never flash white/blank.
+        .on_page_load(|webview, payload| {
+            if payload.event() == tauri::webview::PageLoadEvent::Finished {
+                let window = webview.window();
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+        })
+        .setup(|app| {
+            // Safety net: reveal the window even if the page-load event never arrives
+            // (e.g. WebView2 renderer could not be created).
+            let handle = app.handle().clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(6));
+                if let Some(window) = handle.get_webview_window("main") {
+                    let _ = window.show();
+                }
+            });
+            Ok(())
+        })
         .run(tauri::generate_context!())
         .expect("error while running EasyPicker Twin");
 }

@@ -54,7 +54,18 @@ export interface SyncFrame {
   flags: number;
 }
 
-export type TelemetryFrame = StatusFrame | AttitudeFrame | SyncFrame;
+export const LED_FRAME_MAX_LEDS = 64;
+
+export interface LedFrame {
+  kind: "led";
+  seq: number;
+  uptimeLow: number;
+  count: number;
+  /** Flat RGB triplets (3 bytes per LED), physical strip order after ledoff/ledrev. */
+  rgb: Uint8Array;
+}
+
+export type TelemetryFrame = StatusFrame | AttitudeFrame | SyncFrame | LedFrame;
 
 const dv = new DataView(new ArrayBuffer(8));
 
@@ -74,17 +85,29 @@ function u32(bytes: Uint8Array, offset: number): number {
   return (bytes[offset]! | (bytes[offset + 1]! << 8) | (bytes[offset + 2]! << 16) | (bytes[offset + 3]! << 24)) >>> 0;
 }
 
-export function frameLength(type: number): number {
+/**
+ * Frame length in bytes at bytes[offset].
+ * Returns -1 for an unknown/invalid type (resync), 0 when the header is incomplete
+ * (need more bytes), or the total frame length.
+ */
+export function frameLength(bytes: Uint8Array, offset: number): number {
+  const type = bytes[offset];
   if (type === 0x01 || type === 0x02) return 18;
   if (type === 0x03) return 8;
-  return 0;
+  if (type === 0x04) {
+    if (bytes.length - offset < 5) return 0;
+    const count = bytes[offset + 4]!;
+    if (count === 0 || count > LED_FRAME_MAX_LEDS) return -1;
+    return 5 + count * 3;
+  }
+  return -1;
 }
 
 export function decodeFrame(bytes: Uint8Array): TelemetryFrame | null {
   if (bytes.length < 4) return null;
   const type = bytes[0]!;
-  const len = frameLength(type);
-  if (len === 0 || bytes.length < len) return null;
+  const len = frameLength(bytes, 0);
+  if (len <= 0 || bytes.length < len) return null;
   const seq = bytes[1]!;
   const uptimeLow = u16(bytes, 2);
   if (type === 0x01) {
@@ -126,6 +149,16 @@ export function decodeFrame(bytes: Uint8Array): TelemetryFrame | null {
       flags: bytes[7]!,
     };
   }
+  if (type === 0x04) {
+    const count = bytes[4]!;
+    return {
+      kind: "led",
+      seq,
+      uptimeLow,
+      count,
+      rgb: bytes.slice(5, 5 + count * 3),
+    };
+  }
   return null;
 }
 
@@ -146,14 +179,14 @@ export class TelemetryParser {
     const frames: TelemetryFrame[] = [];
     let offset = 0;
     while (offset < this.buffer.length) {
-      const type = this.buffer[offset]!;
-      const len = frameLength(type);
-      if (len === 0) {
-        // Unknown type: resynchronise byte by byte.
+      const len = frameLength(this.buffer, offset);
+      if (len < 0) {
+        // Unknown/invalid type: resynchronise byte by byte.
         this.droppedBytes += 1;
         offset += 1;
         continue;
       }
+      if (len === 0) break; // incomplete LED header, wait for more bytes
       if (this.buffer.length - offset < len) break;
       const frame = decodeFrame(this.buffer.subarray(offset, offset + len));
       if (frame) {

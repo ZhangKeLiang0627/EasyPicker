@@ -4,6 +4,7 @@ Tauri 2 桌面应用：Rust `btleplug` 做 BLE 桥（WinRT），Web 前端做 3D
 
 - 连接 `EasyPicker-<MAC 后 6 位>`，自动订阅 `reply` / `telemetry` Notify，读 `info`，握手发 `#INFO` / `#STATUS` / `#CONFIG` / `#STREAM`
 - 左侧 3D：`structure/easypicker-shell-2808.step` 转出的 GLB；夹爪按开度开合（齿条/齿轮联动）、holding/contact 高亮、姿态相对参考倾斜
+- RGB 灯环：GLB 含 Ring 外壳/扩散罩（无 PCB），24 颗灯位置按 STEP 实测排布；遥测帧 `0x04` 驱动每颗灯实时颜色（呼吸/脉冲/流水/闪码/手动 `#LED` 全部跟随）
 - 右侧：状态 / 姿态 / 60 s 曲线（开度、力、电流）
 - 底部：日志 + 任意指令输入；顶部 `!STOP` 常驻；`!FOC` / `!CAL` 需确认，母线 < 10 V 或运动期间置灰
 - 录制：所有 BLE 收（`telem`/`reply` 原始 hex）与发出指令按时间戳写 JSONL 到 `Documents/EasyPicker/recordings/`
@@ -12,6 +13,10 @@ Tauri 2 桌面应用：Rust `btleplug` 做 BLE 桥（WinRT），Web 前端做 3D
 ## 构建 / 运行
 
 需要：Node 20+、Rust（MSVC）、WebView2（Win10/11 自带）。
+
+窗口配置为 `visible: false` + 背景色 `#0a0e14`，页面加载完成（`PageLoadEvent::Finished`）后才显示（6 s 超时兜底强制显示）；前端内置同色启动画面（`#boot-screen`，在模型初始化完成后淡出），冷启动不再出现白屏/黑屏闪烁。
+
+> 若从受限的自动化环境（把子进程关进 Job Object 的沙箱）启动，WebView2 的 renderer 子进程可能被系统拒绝创建，窗口只有背景色而无内容；在桌面直接双击或从资源管理器启动不受影响。
 
 ```
 cd host
@@ -30,8 +35,10 @@ npm run tauri build -- --no-bundle           # 生成 src-tauri/target/release/e
 python host/tools/step_to_glb.py
 ```
 
-脚本会跳过 EasyEDA PCB 装配（丝印与贴片元件），将机械件合并为 4 个节点：`body`、`gripL`、`gripR`、`gear`（毫米单位，Y 轴朝上）。节点在装配坐标中建模，运行时：
+脚本跳过 EasyEDA PCB 装配（主 PCB 与 RGB-Ring 的 PCB/贴片）以及 2804 电机（本机为 2808），将机械件合并为 5 个节点：`body`、`gripL`、`gripR`、`gear`、`ring`（RGB-Ring 扩散罩外壳；毫米单位，Y 轴朝上）。节点在装配坐标中建模，运行时：
 `gripL.x = +(1 − opening)×24.1`，`gripR.x = −(1 − opening)×24.1`，`gear.rotation.y = −(1 − opening)×24.1 / 7.2`（0.8 模 18 齿节圆半径 7.2 mm）。
+
+灯环在 `twin.ts` 中按 24 颗、半径 21.22 mm、CAD 角 −90° 每 −15° 排列（与 GLB 坐标系一致）；遥测帧 `0x04` 给出物理灯序 RGB，`twin.setLedFrame()` 更新灯珠自发光与光晕 Sprite，外壳材质同步叠加平均色自发光。
 
 ## JSONL 录制格式
 

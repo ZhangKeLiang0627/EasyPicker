@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
 """Convert structure/easypicker-shell-2808.step into the digital-twin GLB used by the host app.
 
-Only mechanical parts are exported; the EasyEDA PCB assemblies (board + components +
-silkscreen) are skipped. Parts are merged into four animated nodes:
-  body   - housing, motors, guide rail, bearings, fasteners ...
+Only mechanical parts are exported; the EasyPicker main PCB assembly (board + components +
+silkscreen) is skipped, as is the 2804 motor (this product uses the 2808 motor). For the
+RGB-Ring assembly only the two outer shell / diffuser solids are kept (the PCB and its
+SMD parts are dropped); the 24 LEDs are represented in the host app from telemetry.
+Parts are merged into five animated nodes:
+  body   - housing, 2808 motor, guide rail, bearings, fasteners ...
   gripL  - left finger + carrier + MGN7 slider + rack + its screws
   gripR  - right finger + carrier + MGN7 slider + rack + its screws
   gear   - 0.8 module 18T pinion
+  ring   - RGB-Ring outer shell (static; LEDs driven by telemetry frame 0x04)
 
 Geometry stays in millimetres. The CAD frame is Z-up; glTF output is Y-up via
 (x, y, z) -> (x, z, -y). Vertices are baked in assembly coordinates so every
@@ -32,7 +36,7 @@ from OCP.BRepMesh import BRepMesh_IncrementalMesh
 from OCP.TCollection import TCollection_ExtendedString
 from OCP.TDataStd import TDataStd_Name
 from OCP.TDocStd import TDocStd_Document
-from OCP.TopAbs import TopAbs_FACE, TopAbs_REVERSED
+from OCP.TopAbs import TopAbs_FACE, TopAbs_REVERSED, TopAbs_SOLID
 from OCP.TopExp import TopExp_Explorer
 from OCP.TopLoc import TopLoc_Location
 from OCP.TopoDS import TopoDS
@@ -63,8 +67,13 @@ GRIP_PREFIXES = (
 )
 SKIP_PREFIXES = (
     "EasyPicker-v1.1",  # main PCB assembly (EasyEDA silk + components)
-    "RGB-Ring",         # LED ring PCB assembly
+    "2804",             # 2804 motor variant; this shell uses the 2808 motor
 )
+
+# The RGB-Ring STEP component is a compound of PCB (43.97 mm) + SMD parts + two large
+# shell/diffuser solids (>= 45.9 mm across). Only those two solids are exported.
+RGB_RING_PREFIX = "RGB-Ring"
+RGB_RING_SHELL_MIN_MM = 45.0
 
 
 def srgb_to_linear(c: float) -> float:
@@ -182,6 +191,29 @@ def mesh_part(name: str, shape) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     return (np.concatenate(points), np.concatenate(normals), np.concatenate(faces))
 
 
+def mesh_rgb_ring_shell(name: str, shape) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Mesh only the large outer shell/diffuser solids of the RGB-Ring compound."""
+    pos_list: list[np.ndarray] = []
+    nrm_list: list[np.ndarray] = []
+    tri_list: list[np.ndarray] = []
+    base = 0
+    exp = TopExp_Explorer(shape, TopAbs_SOLID)
+    while exp.More():
+        solid = exp.Current()
+        box = read_bbox(solid)
+        if box is not None and (box[3] - box[0]) >= RGB_RING_SHELL_MIN_MM:
+            pts, nrm, tris = mesh_part(name, solid)
+            if len(tris) > 0:
+                pos_list.append(pts)
+                nrm_list.append(nrm)
+                tri_list.append(tris + base)
+                base += len(pts)
+        exp.Next()
+    if not tri_list:
+        return (np.zeros((0, 3)), np.zeros((0, 3)), np.zeros((0, 3), dtype=np.int32))
+    return (np.concatenate(pos_list), np.concatenate(nrm_list), np.concatenate(tri_list))
+
+
 def load_step(path: Path):
     reader = STEPCAFControl_Reader()
     reader.SetNameMode(True)
@@ -211,7 +243,7 @@ def main() -> int:
     XCAFDoc_ShapeTool.GetComponents_s(root, components)
 
     groups: dict[str, list[tuple[np.ndarray, np.ndarray, np.ndarray, tuple[float, float, float]]]] = {
-        "body": [], "gripL": [], "gripR": [], "gear": [],
+        "body": [], "gripL": [], "gripR": [], "gear": [], "ring": [],
     }
     skipped: list[str] = []
     stats: list[tuple[str, int, int]] = []
@@ -225,6 +257,17 @@ def main() -> int:
         shape = XCAFDoc_ShapeTool.GetShape_s(comp)
         bbox = read_bbox(shape)
         cx = (bbox[0] + bbox[3]) * 0.5 if bbox else 0.0
+        if name.startswith(RGB_RING_PREFIX):
+            group = "ring"
+            t_part = time.time()
+            pts, nrm, tris = mesh_rgb_ring_shell(name, shape)
+            if len(tris) == 0:
+                print(f"  ! no ring shell triangles: {name}")
+                continue
+            stats.append((name, len(pts), len(tris)))
+            groups[group].append((pts, nrm, tris, (0.55, 0.60, 0.68)))
+            print(f"  [{group:5s}] {name[:44]:44s} v={len(pts):7d} t={len(tris):7d} ({time.time() - t_part:.1f}s)")
+            continue
         if "夹爪齿轮" in name:
             group = "gear"
         elif any(name.startswith(p) for p in GRIP_PREFIXES):
@@ -300,7 +343,7 @@ def main() -> int:
         out[:, 2] = -arr[:, 1]
         return out
 
-    for group_name in ("body", "gripL", "gripR", "gear"):
+    for group_name in ("body", "gripL", "gripR", "gear", "ring"):
         items = groups[group_name]
         if not items:
             continue

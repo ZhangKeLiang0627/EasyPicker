@@ -116,6 +116,9 @@ namespace picker
             uint8_t frameRed[kMaxLeds] = {};
             uint8_t frameGreen[kMaxLeds] = {};
             uint8_t frameBlue[kMaxLeds] = {};
+            portMUX_TYPE frameLock = portMUX_INITIALIZER_UNLOCKED;
+            uint8_t publishedRgb[kMaxLeds * 3] = {};
+            uint16_t publishedCount = 0;
 
             uint32_t nowMs()
             {
@@ -533,6 +536,17 @@ namespace picker
                 const Snapshot snapshot = takeSnapshot();
                 buildFrame(snapshot);
                 finishFrame(snapshot);
+                // Publish a coherent physical-order copy for telemetry (phone/host twin).
+                portENTER_CRITICAL(&frameLock);
+                publishedCount = ledCount;
+                for (uint16_t slot = 0; slot < ledCount; ++slot)
+                {
+                    const uint16_t index = physicalIndex(slot, snapshot);
+                    publishedRgb[index * 3] = frameRed[slot];
+                    publishedRgb[index * 3 + 1] = frameGreen[slot];
+                    publishedRgb[index * 3 + 2] = frameBlue[slot];
+                }
+                portEXIT_CRITICAL(&frameLock);
                 for (uint16_t slot = 0; slot < ledCount; ++slot)
                 {
                     led_strip_set_pixel(strip,
@@ -802,6 +816,23 @@ namespace picker
                 return 0;
             }
             return (static_cast<size_t>(written) < _size) ? static_cast<size_t>(written) : _size - 1;
+        }
+
+        uint16_t readFrame(uint8_t* _rgb, uint16_t _maxLeds)
+        {
+            if (_rgb == nullptr || _maxLeds == 0)
+            {
+                return 0;
+            }
+            portENTER_CRITICAL(&frameLock);
+            uint16_t count = publishedCount;
+            if (count > _maxLeds)
+            {
+                count = _maxLeds;
+            }
+            memcpy(_rgb, publishedRgb, static_cast<size_t>(count) * 3);
+            portEXIT_CRITICAL(&frameLock);
+            return count;
         }
     }
 }

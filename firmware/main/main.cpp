@@ -1842,9 +1842,14 @@ namespace
     constexpr uint8_t kTelemetryStatusType = 0x01;
     constexpr uint8_t kTelemetryAttitudeType = 0x02;
     constexpr uint8_t kTelemetrySyncType = 0x03;
+    constexpr uint8_t kTelemetryLedType = 0x04;
     constexpr size_t kTelemetryFrameBytes = 18;
     constexpr size_t kTelemetrySyncBytes = 8;
+    constexpr size_t kTelemetryLedHeaderBytes = 5;
+    constexpr size_t kTelemetryLedMaxCount = 64;
+    constexpr size_t kTelemetryLedMaxBytes = kTelemetryLedHeaderBytes + kTelemetryLedMaxCount * 3;
     constexpr uint32_t kTelemetrySyncPeriodUs = 1000000;
+    constexpr uint32_t kTelemetryLedPeriodUs = 50000;
     constexpr float kGravityMs2 = 9.80665f;
     constexpr uint8_t kFlagCalibrated = 0x01;
     constexpr uint8_t kFlagFocReady = 0x02;
@@ -1976,6 +1981,19 @@ namespace
         _frame[7] = telemetryFlags(status);
     }
 
+    size_t buildLedFrame(uint8_t* _frame, uint8_t _seq, uint32_t _uptimeMs)
+    {
+        const uint16_t copied = picker::led::readFrame(_frame + kTelemetryLedHeaderBytes,
+                                                       static_cast<uint16_t>(kTelemetryLedMaxCount));
+        if (copied == 0)
+        {
+            return 0;
+        }
+        writeTelemetryHeader(_frame, kTelemetryLedType, _seq, _uptimeMs);
+        _frame[4] = static_cast<uint8_t>(copied);
+        return kTelemetryLedHeaderBytes + static_cast<size_t>(copied) * 3;
+    }
+
     void pickerTask(void*)
     {
         picker::gripper::State lastState = picker::gripper::State::disabled;
@@ -1984,10 +2002,12 @@ namespace
         uint8_t statusSeq = 0;
         uint8_t attitudeSeq = 0;
         uint8_t syncSeq = 0;
+        uint8_t ledSeq = 0;
         uint8_t lastStreamHz = 0;
         uint32_t statusNextUs = 0;
         uint32_t attitudeNextUs = 0;
         uint32_t syncNextUs = 0;
+        uint32_t ledNextUs = 0;
 
         while (true)
         {
@@ -2065,16 +2085,19 @@ namespace
                 statusNextUs = 0;
                 attitudeNextUs = 0;
                 syncNextUs = 0;
+                ledNextUs = 0;
             }
             else
             {
                 const uint32_t periodUs = 1000000u / streamHzNow;
+                const uint32_t ledPeriodUs = (periodUs > kTelemetryLedPeriodUs) ? periodUs : kTelemetryLedPeriodUs;
                 if (streamHzNow != lastStreamHz)
                 {
                     lastStreamHz = streamHzNow;
                     statusNextUs = telemetryNowUs;
                     attitudeNextUs = telemetryNowUs;
                     syncNextUs = telemetryNowUs;
+                    ledNextUs = telemetryNowUs;
                 }
                 if (static_cast<int32_t>(telemetryNowUs - statusNextUs) >= 0)
                 {
@@ -2111,6 +2134,21 @@ namespace
                     buildSyncFrame(frame, syncSeq, telemetryNowMs);
                     ++syncSeq;
                     picker::ble::sendTelemetry(frame, sizeof(frame));
+                }
+                if (static_cast<int32_t>(telemetryNowUs - ledNextUs) >= 0)
+                {
+                    ledNextUs += ledPeriodUs;
+                    if (static_cast<int32_t>(telemetryNowUs - ledNextUs) > static_cast<int32_t>(ledPeriodUs * 4))
+                    {
+                        ledNextUs = telemetryNowUs + ledPeriodUs;
+                    }
+                    uint8_t frame[kTelemetryLedMaxBytes] = {};
+                    const size_t length = buildLedFrame(frame, ledSeq, telemetryNowMs);
+                    if (length > 0)
+                    {
+                        ++ledSeq;
+                        picker::ble::sendTelemetry(frame, length);
+                    }
                 }
             }
 
