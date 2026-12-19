@@ -587,6 +587,12 @@ function quatFromAttitude(frame: { roll: number; pitch: number; yaw: number }): 
   return new Quaternion().setFromEuler(new Euler(frame.roll * d2r, frame.pitch * d2r, frame.yaw * d2r, "ZYX"));
 }
 
+function fixedWidth(value: number, digits: number, width: number): string {
+  const text = value.toFixed(digits);
+  const normalized = Number(text) === 0 ? (0).toFixed(digits) : text;
+  return normalized.padStart(width, " ");
+}
+
 function applyAttitude(frame: AttitudeFrame): void {
   const q = quatFromAttitude(frame);
   if (!refQuat) refQuat = q.clone();
@@ -596,7 +602,8 @@ function applyAttitude(frame: AttitudeFrame): void {
   el.attRoll.textContent = (euler.x * r2d).toFixed(1);
   el.attPitch.textContent = (euler.y * r2d).toFixed(1);
   el.attYaw.textContent = (euler.z * r2d).toFixed(1);
-  el.attGyro.textContent = `gyro ${frame.gyroDps[0].toFixed(1)} / ${frame.gyroDps[1].toFixed(1)} / ${frame.gyroDps[2].toFixed(1)} °/s · |a| ${frame.accelMag.toFixed(2)} m/s²`;
+  const gyroFields = frame.gyroDps.map((value) => fixedWidth(value, 1, 6));
+  el.attGyro.textContent = `gyro ${gyroFields[0]} / ${gyroFields[1]} / ${gyroFields[2]} °/s · |a| ${fixedWidth(frame.accelMag, 2, 5)} m/s²`;
   twin?.setAttitude({ roll: frame.roll, pitch: frame.pitch, yaw: frame.yaw });
 }
 
