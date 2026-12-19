@@ -104,10 +104,28 @@
             <div id="stale-badge" class="stale-badge hidden">遥测中断 · 画面冻结</div>
           </div>
           <div class="vp-bottom">
+            <div class="vp-views" role="radiogroup" aria-label="视角预设">
+              <button id="btn-view" type="button" class="vp-view active" role="radio" aria-checked="true" data-view="iso" title="等轴视角 · 双击视图区亦可复位">等轴</button>
+              <button type="button" class="vp-view" role="radio" aria-checked="false" data-view="front">正视</button>
+              <button type="button" class="vp-view" role="radio" aria-checked="false" data-view="side">侧视</button>
+              <button type="button" class="vp-view" role="radio" aria-checked="false" data-view="top">俯视</button>
+            </div>
             <button id="btn-ref" class="btn ghost small">设为参考姿态</button>
-            <button id="btn-view" class="btn ghost small">重置视角</button>
-            <span class="hint">拖动旋转 · 滚轮缩放</span>
+            <button id="btn-autorotate" class="btn ghost small" aria-pressed="false" title="相机绕模型缓慢旋转">自动旋转</button>
+            <span class="hint">拖动旋转 · 滚轮缩放 · 双击复位</span>
           </div>
+          <div id="replay-strip" class="replay-strip hidden" role="group" aria-label="回放控制">
+            <button id="rp-toggle" type="button" class="rp-btn" title="暂停 / 继续" aria-label="暂停回放">
+              <svg id="rp-icon-pause" viewBox="0 0 24 24"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>
+              <svg id="rp-icon-play" class="hidden" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>
+            </button>
+            <span id="rp-time" class="rp-time mono">00:00</span>
+            <input id="rp-progress" class="rp-range" type="range" min="0" max="1000" step="1" value="0" aria-label="回放进度" />
+            <span id="rp-total" class="rp-time mono">00:00</span>
+            <div class="seg rp-speeds" id="rp-speeds" role="radiogroup" aria-label="回放速度"></div>
+            <button id="rp-exit" type="button" class="rp-btn rp-exit" title="退出回放" aria-label="退出回放">✕</button>
+          </div>
+          <div id="twin-tip" class="twin-tip hidden"></div>
           <div id="twin-loading" class="twin-loading">加载 3D 模型…</div>
         </section>
 
@@ -153,7 +171,7 @@
 
           <div class="card grow">
             <div class="card-head">
-              <h2>60 s 曲线</h2>
+              <h2 id="chart-title">60 s 曲线</h2>
               <div class="legend">
                 <span id="lg-open" class="lg open">开度 %</span>
                 <span id="lg-force" class="lg force">力 N</span>
@@ -229,9 +247,14 @@
           <span id="log-meta" class="mono dim"></span>
         </div>
         <div id="log" class="log"></div>
+        <div id="quick-row" class="quick-row hidden">
+          <span class="quick-label">快捷</span>
+          <div id="quick-list" class="quick-list"></div>
+        </div>
         <div class="cmd-row">
           <span class="prompt">›</span>
-          <input id="cmd" type="text" maxlength="63" placeholder="输入指令，如 #STATUS / >50,0.5,35 / #GRIP" spellcheck="false" autocomplete="off" />
+          <input id="cmd" type="text" maxlength="63" placeholder="输入指令，如 #STATUS / >50,0.5,35（↑↓ 历史）" spellcheck="false" autocomplete="off" />
+          <button id="btn-quick-add" type="button" class="btn ghost quick-add" title="收藏输入框中的指令">☆ 收藏</button>
           <button id="btn-send" class="btn primary">发送</button>
         </div>
       </section>
@@ -271,7 +294,7 @@
         <button class="dlg-close" data-close="dlg-replay">✕</button>
       </div>
       <div class="dlg-body">
-        <p class="dim small">选择录制文件（<code>Documents/EasyPicker/recordings/*.jsonl</code>）。回放离线复现遥测曲线、3D 姿态与命令日志。</p>
+        <p class="dim small">选择录制文件（<code>Documents/EasyPicker/recordings/*.jsonl</code>）。回放离线复现遥测曲线、3D 姿态与命令日志；回放中可暂停、拖动进度条定位并切换速度。</p>
         <div class="replay-opts">
           <label>速度
             <select id="replay-speed-sel">
@@ -380,6 +403,10 @@
                 <div class="set-label"><b>显示时间戳</b><span>行首显示时:分:秒</span></div>
                 <label class="switch"><input id="set-log-time" type="checkbox" aria-label="显示时间戳" /><i></i></label>
               </div>
+              <div class="set-row">
+                <div class="set-label"><b>导出日志</b><span>当前日志文本，含时间戳与收发方向</span></div>
+                <div class="set-ctl"><button id="export-log" type="button" class="btn ghost small">导出日志</button></div>
+              </div>
             </div>
 
             <div class="set-page" data-page="curves">
@@ -395,6 +422,14 @@
               <div class="set-row">
                 <div class="set-label"><b>电流</b><span>自动对称量程，单位 mA</span></div>
                 <label class="switch"><input id="set-chart-current" type="checkbox" aria-label="显示电流曲线" /><i></i></label>
+              </div>
+              <div class="set-row">
+                <div class="set-label"><b>时间窗口</b><span>曲线横轴跨度</span></div>
+                <div class="set-ctl"><div class="seg" id="set-chart-window" role="radiogroup" aria-label="曲线时间窗口"></div></div>
+              </div>
+              <div class="set-row">
+                <div class="set-label"><b>导出曲线</b><span>当前窗口采样点导出为 CSV</span></div>
+                <div class="set-ctl"><button id="chart-export" type="button" class="btn ghost small">导出 CSV</button></div>
               </div>
               <div class="set-group-label">3D 视图</div>
               <div class="set-row">

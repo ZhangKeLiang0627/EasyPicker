@@ -1,14 +1,16 @@
-// 60-second rolling strip chart: opening %, force N, current mA.
-//
-// Every series is normalised to its own full-scale so a lift stays legible:
+// Rolling strip chart: opening %, force N, current mA. The visible time span
+// is configurable (default 60 s); every series is normalised to its own
+// full-scale so a lift stays legible:
 //   opening  0 .. 100 %          (fixed)
 //   force    0 .. niceCeil(max)  (floor 2 N)
 //   current  -R .. +R mA         (signed torque current, zero = centre line; floor 400 mA)
 // The right gutter prints the live value of every visible series (anti-collision),
-// and ranges() reports the active full-scales for the footer line under the canvas.
+// ranges() reports the active full-scales for the footer, hovering the plot shows a
+// crosshair with the nearest sample's values, and exportCsv() dumps the buffer.
 
 interface Sample {
   t: number;
+  wall: number;
   opening: number;
   force: number;
   currentMa: number;
@@ -28,11 +30,11 @@ export interface ChartVisible {
   current: boolean;
 }
 
-const WINDOW_MS = 60_000;
 const OPEN_MAX = 100;
 const FORCE_FLOOR_N = 2;
 const CURRENT_FLOOR_MA = 400;
 const NICE_STEPS = [1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10];
+const TIME_STEPS_SEC = [1, 2, 5, 10, 15, 20, 30, 60];
 
 /** Smallest "nice" number >= value (1 / 1.5 / 2 / 2.5 / 3 / 4 / 5 / 6 / 8 / 10 x 10^k). */
 function niceCeil(value: number): number {
@@ -51,6 +53,26 @@ function signedInt(value: number): string {
   return rounded > 0 ? `+${rounded}` : String(rounded);
 }
 
+function pad2(value: number): string {
+  return String(value).padStart(2, "0");
+}
+
+function wallStamp(ms: number): string {
+  const d = new Date(ms);
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}.${String(d.getMilliseconds()).padStart(3, "0")}`;
+}
+
+function roundRectPath(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number): void {
+  const radius = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + radius, y);
+  ctx.arcTo(x + w, y, x + w, y + h, radius);
+  ctx.arcTo(x + w, y + h, x, y + h, radius);
+  ctx.arcTo(x, y + h, x, y, radius);
+  ctx.arcTo(x, y, x + w, y, radius);
+  ctx.closePath();
+}
+
 interface Palette {
   open: string;
   force: string;
@@ -58,6 +80,10 @@ interface Palette {
   grid: string;
   label: string;
   zero: string;
+  cursor: string;
+  tipBg: string;
+  tipBorder: string;
+  tipInk: string;
 }
 
 function cssVar(name: string, fallback: string): string {
@@ -73,6 +99,10 @@ function readPalette(): Palette {
     grid: cssVar("--chart-grid", "rgba(255,255,255,0.06)"),
     label: cssVar("--chart-label", "#5d6a7c"),
     zero: cssVar("--chart-zero", "rgba(157,140,255,0.3)"),
+    cursor: cssVar("--chart-cursor", "rgba(255,255,255,0.35)"),
+    tipBg: cssVar("--chart-tip-bg", "rgba(14,20,29,0.94)"),
+    tipBorder: cssVar("--chart-tip-border", "rgba(255,255,255,0.16)"),
+    tipInk: cssVar("--chart-tip-ink", "#e7eef7"),
   };
 }
 
@@ -93,12 +123,15 @@ export class StripChart {
   private samples: Sample[] = [];
   private forceRange = FORCE_FLOOR_N;
   private currentRange = CURRENT_FLOOR_MA;
+  private windowMs = 60_000;
   private dpr = 1;
   private cssW = 0;
   private cssH = 0;
   private resizeObserver: ResizeObserver;
   private visible: ChartVisible = { open: true, force: true, current: true };
   private palette: Palette = readPalette();
+  private hoverX: number | null = null;
+  private batching = false;
 
   constructor(private canvas: HTMLCanvasElement) {
     const ctx = canvas.getContext("2d");
@@ -106,6 +139,17 @@ export class StripChart {
     this.ctx = ctx;
     this.resizeObserver = new ResizeObserver(() => this.resize());
     this.resizeObserver.observe(canvas.parentElement ?? canvas);
+    canvas.addEventListener("pointermove", (event) => {
+      const rect = canvas.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      this.hoverX = ((event.clientX - rect.left) / rect.width) * this.cssW;
+      this.draw();
+    });
+    canvas.addEventListener("pointerleave", () => {
+      if (this.hoverX === null) return;
+      this.hoverX = null;
+      this.draw();
+    });
     this.resize();
   }
 
@@ -134,9 +178,41 @@ export class StripChart {
     this.draw();
   }
 
+  setWindow(seconds: number): void {
+    if (!(seconds > 0) || !Number.isFinite(seconds)) return;
+    this.windowMs = seconds * 1000;
+    this.trim(performance.now());
+    this.draw();
+  }
+
   refreshTheme(): void {
     this.palette = readPalette();
     this.draw();
+  }
+
+  beginBatch(): void {
+    this.batching = true;
+  }
+
+  endBatch(): void {
+    this.batching = false;
+    this.draw();
+  }
+
+  sampleCount(): number {
+    return this.samples.length;
+  }
+
+  exportCsv(): string {
+    const rows = ["时间,相对当前(s),开度(%),夹持力(N),电流(mA)"];
+    const last = this.samples[this.samples.length - 1];
+    if (!last) return "\uFEFF" + rows.join("\r\n") + "\r\n";
+    for (const s of this.samples) {
+      rows.push(
+        `${wallStamp(s.wall)},${((s.t - last.t) / 1000).toFixed(3)},${s.opening.toFixed(2)},${s.force.toFixed(3)},${s.currentMa.toFixed(1)}`,
+      );
+    }
+    return "\uFEFF" + rows.join("\r\n") + "\r\n";
   }
 
   /** Active full-scales (force N, current mA) and which series are shown. */
@@ -151,12 +227,16 @@ export class StripChart {
   }
 
   push(t: number, opening: number, force: number, currentA: number): void {
-    this.samples.push({ t, opening, force, currentMa: currentA * 1000 });
-    const cutoff = t - WINDOW_MS;
+    this.samples.push({ t, wall: Date.now(), opening, force, currentMa: currentA * 1000 });
+    this.trim(t);
+    if (!this.batching) this.draw();
+  }
+
+  private trim(now: number): void {
+    const cutoff = now - this.windowMs;
     while (this.samples.length > 0 && this.samples[0]!.t < cutoff) {
       this.samples.shift();
     }
-    this.draw();
   }
 
   private updateRanges(): void {
@@ -182,6 +262,7 @@ export class StripChart {
     ctx.clearRect(0, 0, w, h);
 
     this.updateRanges();
+    const windowMs = this.windowMs;
     const padL = 4;
     const padR = 66;
     const padT = 8;
@@ -193,7 +274,7 @@ export class StripChart {
       return;
     }
     const now = performance.now();
-    const xOf = (t: number) => padL + plotW * Math.max(0, Math.min(1, 1 - (now - t) / WINDOW_MS));
+    const xOf = (t: number) => padL + plotW * Math.max(0, Math.min(1, 1 - (now - t) / windowMs));
     // Normalised 0..1 -> plot y (0 bottom, 1 top).
     const yUp = (v: number) => padT + plotH * (1 - Math.max(0, Math.min(1, v)));
     const yOpen = (v: number) => yUp(v / OPEN_MAX);
@@ -211,23 +292,28 @@ export class StripChart {
       ctx.stroke();
     }
 
-    // Vertical time grid (every 10 s).
+    // Vertical time grid: major step <= window / 3, plus minor lines when the
+    // step is even.
+    const windowSec = Math.round(windowMs / 1000);
+    let major = TIME_STEPS_SEC[0]!;
+    for (const step of TIME_STEPS_SEC) {
+      if (step <= windowSec / 3) major = step;
+    }
+    const minor = major % 2 === 0 ? major / 2 : major;
     ctx.font = "9px Consolas, monospace";
     ctx.fillStyle = colors.label;
     ctx.textAlign = "center";
     ctx.textBaseline = "top";
     ctx.strokeStyle = colors.grid;
     ctx.beginPath();
-    for (let s = 0; s <= 60; s += 10) {
-      const x = padL + plotW * (1 - s / 60);
+    for (let s = 0; s <= windowSec; s += minor) {
+      const x = padL + plotW * (1 - s / windowSec);
       const xr = Math.round(x) + 0.5;
-      if (s > 0 && s < 60) {
+      if (s > 0 && s < windowSec) {
         ctx.moveTo(xr, padT);
         ctx.lineTo(xr, padT + plotH);
       }
-      if (s % 20 === 0) {
-        ctx.fillText(s === 0 ? "now" : `-${s}s`, x, padT + plotH + 3);
-      }
+      if (s % major === 0) ctx.fillText(s === 0 ? "now" : `-${s}s`, x, padT + plotH + 3);
     }
     ctx.stroke();
 
@@ -331,6 +417,82 @@ export class StripChart {
     for (const item of sorted) {
       ctx.fillStyle = item.color;
       ctx.fillText(item.text, textX, item.y);
+    }
+
+    // Hover crosshair + readout for the nearest buffered sample.
+    if (this.hoverX !== null && this.hoverX >= padL && this.hoverX <= padL + plotW) {
+      const hoverT = now - (1 - (this.hoverX - padL) / plotW) * windowMs;
+      let nearest = samples[0]!;
+      let bestDiff = Math.abs(nearest.t - hoverT);
+      for (let i = 1; i < samples.length; i++) {
+        const diff = Math.abs(samples[i]!.t - hoverT);
+        if (diff < bestDiff) {
+          bestDiff = diff;
+          nearest = samples[i]!;
+        }
+      }
+      const sx = xOf(nearest.t);
+      ctx.save();
+      ctx.setLineDash([3, 3]);
+      ctx.strokeStyle = colors.cursor;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(Math.round(sx) + 0.5, padT);
+      ctx.lineTo(Math.round(sx) + 0.5, padT + plotH);
+      ctx.stroke();
+      ctx.restore();
+
+      const points: { color: string; y: number }[] = [];
+      if (this.visible.open) points.push({ color: colors.open, y: yOpen(nearest.opening) });
+      if (this.visible.force) points.push({ color: colors.force, y: yForce(nearest.force) });
+      if (this.visible.current) points.push({ color: colors.current, y: yCurr(nearest.currentMa) });
+      for (const point of points) {
+        ctx.fillStyle = colors.tipBg;
+        ctx.beginPath();
+        ctx.arc(sx, point.y, 4, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = point.color;
+        ctx.beginPath();
+        ctx.arc(sx, point.y, 2.6, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      const offsetSec = (nearest.t - last.t) / 1000;
+      const header = offsetSec === 0 ? "now" : `${offsetSec.toFixed(1)} s`;
+      const lines: { color: string; text: string }[] = [];
+      if (this.visible.open) lines.push({ color: colors.open, text: `开度 ${nearest.opening.toFixed(1)} %` });
+      if (this.visible.force) lines.push({ color: colors.force, text: `力 ${nearest.force.toFixed(2)} N` });
+      if (this.visible.current) lines.push({ color: colors.current, text: `电流 ${signedInt(nearest.currentMa)} mA` });
+
+      ctx.font = "600 10px Consolas, monospace";
+      let boxW = ctx.measureText(header).width;
+      for (const line of lines) boxW = Math.max(boxW, 11 + ctx.measureText(line.text).width);
+      const lineH = 13;
+      const boxH = 12 + lineH * (lines.length + 1);
+      boxW += 16;
+      let boxX = sx + 10;
+      if (boxX + boxW > w - 4) boxX = sx - boxW - 10;
+      boxX = Math.max(4, Math.min(boxX, w - boxW - 4));
+      const boxY = padT + 2;
+      roundRectPath(ctx, boxX, boxY, boxW, boxH, 5);
+      ctx.fillStyle = colors.tipBg;
+      ctx.fill();
+      ctx.strokeStyle = colors.tipBorder;
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      ctx.fillStyle = colors.tipInk;
+      ctx.fillText(header, boxX + 8, boxY + 6 + lineH / 2);
+      for (let i = 0; i < lines.length; i++) {
+        const lineY = boxY + 6 + lineH * (i + 1) + lineH / 2;
+        ctx.fillStyle = lines[i]!.color;
+        ctx.beginPath();
+        ctx.arc(boxX + 9, lineY, 2.4, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillText(lines[i]!.text, boxX + 15, lineY);
+      }
     }
     ctx.restore();
   }

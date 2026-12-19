@@ -20,6 +20,23 @@ const RING_LED_STEP_DEG = -15;
 const HOME_CAMERA = new THREE.Vector3(168, 138, 236);
 const HOME_TARGET = new THREE.Vector3(0, 58, 0);
 
+export type TwinViewPreset = "iso" | "front" | "side" | "top";
+
+const VIEW_POSITIONS: Record<TwinViewPreset, THREE.Vector3> = {
+  iso: HOME_CAMERA.clone(),
+  front: new THREE.Vector3(0, 62, 300),
+  side: new THREE.Vector3(300, 62, 0),
+  top: new THREE.Vector3(0, 370, 0.01),
+};
+
+const PART_LABELS: Record<string, string> = {
+  body: "机身主体",
+  gripL: "左夹爪",
+  gripR: "右夹爪",
+  gear: "驱动齿轮",
+  ring: "灯环扩散罩",
+};
+
 // Sensor frame -> model frame: sensor X -> model X, sensor Y -> model Z, sensor Z -> model -Y.
 // (Model +Y is "up" along the gripper; the IMU reads accel ~= (0, 0, -1) g when upright.)
 const SENSOR_TO_MODEL = new THREE.Quaternion().setFromRotationMatrix(
@@ -35,18 +52,25 @@ export interface TwinRenderOptions {
   showGlow: boolean;
 }
 
+export interface TwinOptions {
+  onHoverPart?: (label: string | null, clientX: number, clientY: number) => void;
+  onOrbitStart?: () => void;
+}
+
 export interface Twin {
   setStatus(status: StatusFrame | null): void;
   setAttitude(frame: { roll: number; pitch: number; yaw: number } | null): void;
   setLedFrame(frame: LedFrame | null): void;
   setReference(): void;
   resetView(): void;
+  setViewPreset(preset: TwinViewPreset): void;
+  setAutoRotate(enabled: boolean): void;
   setStale(stale: boolean): void;
   setTheme(theme: "light" | "dark"): void;
   setRenderOptions(options: Partial<TwinRenderOptions>): void;
 }
 
-export async function createTwin(container: HTMLElement): Promise<Twin> {
+export async function createTwin(container: HTMLElement, options: TwinOptions = {}): Promise<Twin> {
   const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: "high-performance" });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   renderer.setClearColor(0x000000, 0);
@@ -65,7 +89,33 @@ export async function createTwin(container: HTMLElement): Promise<Twin> {
   controls.minDistance = 110;
   controls.maxDistance = 900;
   controls.maxPolarAngle = Math.PI * 0.94;
+  controls.autoRotateSpeed = 1.6;
   controls.update();
+
+  let autoRotate = false;
+  let tween: {
+    fromPos: THREE.Vector3;
+    toPos: THREE.Vector3;
+    fromTarget: THREE.Vector3;
+    toTarget: THREE.Vector3;
+    start: number;
+    duration: number;
+  } | null = null;
+  controls.addEventListener("start", () => {
+    tween = null;
+    options.onOrbitStart?.();
+  });
+
+  function flyTo(position: THREE.Vector3, target: THREE.Vector3 = HOME_TARGET, duration = 420): void {
+    tween = {
+      fromPos: camera.position.clone(),
+      toPos: position.clone(),
+      fromTarget: controls.target.clone(),
+      toTarget: target.clone(),
+      start: performance.now(),
+      duration,
+    };
+  }
 
   // Lighting: soft image-based environment + key/fill so metals read well on dark bg.
   const pmrem = new THREE.PMREMGenerator(renderer);
@@ -104,9 +154,12 @@ export async function createTwin(container: HTMLElement): Promise<Twin> {
   const attitudePivot = new THREE.Group();
   attitudePivot.position.set(0, 58, 0);
   scene.add(attitudePivot);
+  const modelFlip = new THREE.Group();
+  modelFlip.rotation.y = Math.PI;
+  attitudePivot.add(modelFlip);
   const modelOffset = new THREE.Group();
   modelOffset.position.set(0, -58, 0);
-  attitudePivot.add(modelOffset);
+  modelFlip.add(modelOffset);
 
   const assetUrl = `${import.meta.env.BASE_URL}assets/easypicker.glb`;
   const gltf = await new GLTFLoader().loadAsync(assetUrl);
@@ -134,6 +187,48 @@ export async function createTwin(container: HTMLElement): Promise<Twin> {
   if (!found.gripL || !found.gripR || !found.gear) {
     console.warn("twin: expected nodes missing in GLB", found);
   }
+
+  // Hover inspection: map a raycast hit back to the nearest named part.
+  function partLabelOf(object: THREE.Object3D | null): string | null {
+    let current: THREE.Object3D | null = object;
+    while (current && current !== gltf.scene) {
+      const label = PART_LABELS[current.name];
+      if (label) return label;
+      current = current.parent;
+    }
+    return null;
+  }
+  const raycaster = new THREE.Raycaster();
+  const pointerNdc = new THREE.Vector2();
+  let pointerDown = false;
+  let lastHoverCheck = 0;
+  const canvas = renderer.domElement;
+  canvas.addEventListener("pointerdown", () => {
+    pointerDown = true;
+    options.onHoverPart?.(null, 0, 0);
+  });
+  window.addEventListener("pointerup", () => {
+    pointerDown = false;
+  });
+  canvas.addEventListener("pointerleave", () => options.onHoverPart?.(null, 0, 0));
+  canvas.addEventListener("pointermove", (event) => {
+    if (pointerDown) return;
+    const stamp = performance.now();
+    if (stamp - lastHoverCheck < 40) return;
+    lastHoverCheck = stamp;
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    pointerNdc.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
+    pointerNdc.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
+    raycaster.setFromCamera(pointerNdc, camera);
+    const hits = raycaster.intersectObject(gltf.scene, true);
+    let label: string | null = null;
+    for (const hit of hits) {
+      label = partLabelOf(hit.object);
+      if (label) break;
+    }
+    options.onHoverPart?.(label, event.clientX, event.clientY);
+  });
 
   // RGB-Ring shell: frosted diffuser band around the 24 LEDs; LED colours come
   // from telemetry frame 0x04 (picker_led's rendered frame).
@@ -305,6 +400,14 @@ export async function createTwin(container: HTMLElement): Promise<Twin> {
 
   let glowLevel = 0;
   const renderLoop = (): void => {
+    if (tween) {
+      const k = Math.min(1, (performance.now() - tween.start) / tween.duration);
+      const eased = k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2;
+      camera.position.lerpVectors(tween.fromPos, tween.toPos, eased);
+      controls.target.lerpVectors(tween.fromTarget, tween.toTarget, eased);
+      if (k >= 1) tween = null;
+    }
+    controls.autoRotate = autoRotate && !tween;
     controls.update();
     if (glowLevel > 0) {
       const t = performance.now() * 0.0035;
@@ -384,9 +487,16 @@ export async function createTwin(container: HTMLElement): Promise<Twin> {
     },
 
     resetView(): void {
-      camera.position.copy(HOME_CAMERA);
-      controls.target.copy(HOME_TARGET);
-      controls.update();
+      flyTo(VIEW_POSITIONS.iso);
+    },
+
+    setViewPreset(preset: TwinViewPreset): void {
+      const target = VIEW_POSITIONS[preset];
+      if (target) flyTo(target);
+    },
+
+    setAutoRotate(enabled: boolean): void {
+      autoRotate = enabled;
     },
 
     setStale(_stale: boolean): void {

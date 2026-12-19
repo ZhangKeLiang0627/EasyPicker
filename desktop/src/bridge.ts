@@ -47,6 +47,11 @@ export const bridge = {
     return invoke<string>("recording_save", { filename, content });
   },
 
+  exportFile(filename: string, content: string): Promise<string> {
+    if (!isTauri) return Promise.reject(new Error("exportFile requires the Tauri runtime"));
+    return invoke<string>("export_save", { filename, content });
+  },
+
   setWindowTheme(theme: "light" | "dark"): Promise<void> {
     if (!isTauri) return Promise.resolve();
     return invoke<void>("window_set_theme", { theme });

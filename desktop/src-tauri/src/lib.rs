@@ -367,8 +367,7 @@ async fn ble_disconnect(app: AppHandle, state: State<'_, BleState>) -> Result<()
     Ok(())
 }
 
-#[tauri::command]
-fn recording_save(filename: String, content: String) -> Result<String, String> {
+fn save_user_file(folder: &str, filename: &str, content: &str) -> Result<String, String> {
     let safe: String = filename
         .chars()
         .map(|c| {
@@ -388,11 +387,21 @@ fn recording_save(filename: String, content: String) -> Result<String, String> {
     let dir = std::path::PathBuf::from(home)
         .join("Documents")
         .join("EasyPicker")
-        .join("recordings");
+        .join(folder);
     std::fs::create_dir_all(&dir).map_err(|e| format!("mkdir failed: {e}"))?;
     let path = dir.join(safe);
     std::fs::write(&path, content).map_err(|e| format!("write failed: {e}"))?;
     Ok(path.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+fn recording_save(filename: String, content: String) -> Result<String, String> {
+    save_user_file("recordings", &filename, &content)
+}
+
+#[tauri::command]
+fn export_save(filename: String, content: String) -> Result<String, String> {
+    save_user_file("exports", &filename, &content)
 }
 
 #[tauri::command]
@@ -415,6 +424,7 @@ pub fn run() {
             ble_write,
             ble_disconnect,
             recording_save,
+            export_save,
             window_set_theme
         ])
         // The window starts hidden (backgroundColor matches the app) and is revealed

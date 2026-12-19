@@ -17,10 +17,18 @@ import {
   type SyncFrame,
 } from "./proto";
 import { StripChart } from "./chart";
-import { createTwin, type Twin } from "./twin";
-import { initSettings, onSettingsChange, resolveTheme, settings, updateSettings, type Settings } from "./settings";
+import { createTwin, type Twin, type TwinViewPreset } from "./twin";
+import { REPLAY_SPEEDS, initSettings, onSettingsChange, resolveTheme, settings, updateSettings, type Settings } from "./settings";
 import { DeviceStore } from "./device-config";
-import { initSettingsPanel, type SettingsPanel } from "./settings-panel";
+import { initSettingsPanel, type ExportResult, type SettingsPanel } from "./settings-panel";
+import {
+  QUICK_MAX,
+  addQuickCommand,
+  loadCommandMemory,
+  pushHistory,
+  saveHistory,
+  saveQuickCommands,
+} from "./command-memory";
 
 function $<T extends HTMLElement>(id: string): T {
   const node = document.getElementById(id);
@@ -68,9 +76,24 @@ const el = {
   attGyro: $<HTMLDivElement>("att-gyro"),
   chart: $<HTMLCanvasElement>("chart"),
   chartRange: $<HTMLDivElement>("chart-range"),
+  chartTitle: $<HTMLHeadingElement>("chart-title"),
   lgOpen: $<HTMLSpanElement>("lg-open"),
   lgForce: $<HTMLSpanElement>("lg-force"),
   lgCurr: $<HTMLSpanElement>("lg-curr"),
+  btnAutoRotate: $<HTMLButtonElement>("btn-autorotate"),
+  twinTip: $<HTMLDivElement>("twin-tip"),
+  replayStrip: $<HTMLDivElement>("replay-strip"),
+  rpToggle: $<HTMLButtonElement>("rp-toggle"),
+  rpIconPause: $<HTMLElement>("rp-icon-pause"),
+  rpIconPlay: $<HTMLElement>("rp-icon-play"),
+  rpTime: $<HTMLSpanElement>("rp-time"),
+  rpProgress: $<HTMLInputElement>("rp-progress"),
+  rpTotal: $<HTMLSpanElement>("rp-total"),
+  rpSpeeds: $<HTMLDivElement>("rp-speeds"),
+  rpExit: $<HTMLButtonElement>("rp-exit"),
+  quickRow: $<HTMLDivElement>("quick-row"),
+  quickList: $<HTMLDivElement>("quick-list"),
+  btnQuickAdd: $<HTMLButtonElement>("btn-quick-add"),
   btnGrip: $<HTMLButtonElement>("btn-grip"),
   btnRelease: $<HTMLButtonElement>("btn-release"),
   btnStart: $<HTMLButtonElement>("btn-start"),
@@ -129,6 +152,8 @@ interface ReplayState {
   startedAt: number;
   timer: number | null;
   name: string;
+  paused: boolean;
+  pausedMedia: number;
 }
 
 const link = {
@@ -175,8 +200,16 @@ let recordLines: RecLine[] | null = null;
 let recordStart = 0;
 let recordTimer: number | null = null;
 let replay: ReplayState | null = null;
+let replayDragging = false;
 let toastTimer: number | null = null;
 let settingsPanel: SettingsPanel | null = null;
+
+const commandMemory = loadCommandMemory();
+let quickCommands: string[] = commandMemory.quick;
+let cmdHistory: string[] = commandMemory.history;
+let cmdHistoryIndex = -1;
+let cmdHistoryDraft = "";
+let autoRotateOn = false;
 
 const device = new DeviceStore({
   send: (cmd) => void sendCmd(cmd),
@@ -206,6 +239,11 @@ function timeString(tsUnix: number): string {
   return `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}.${String(d.getMilliseconds()).padStart(3, "0")}`;
 }
 
+function fullTime(tsUnix: number): string {
+  const d = new Date(tsUnix);
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}.${String(d.getMilliseconds()).padStart(3, "0")}`;
+}
+
 function toast(message: string): void {
   el.toast.textContent = message;
   el.toast.classList.remove("hidden");
@@ -214,11 +252,14 @@ function toast(message: string): void {
 }
 
 function logLine(kind: "tx" | "rx" | "sys" | "err", text: string, tsUnix?: number): void {
+  const ts = tsUnix ?? Date.now();
   const row = document.createElement("div");
   row.className = `log-line ${kind === "err" ? "err" : kind}`;
+  row.dataset.ts = String(ts);
+  row.dataset.kind = kind;
   const t = document.createElement("span");
   t.className = "t";
-  t.textContent = timeString(tsUnix ?? Date.now());
+  t.textContent = timeString(ts);
   const dir = document.createElement("span");
   dir.className = "dir";
   dir.textContent = kind === "tx" ? "→" : kind === "rx" ? "←" : kind === "err" ? "!" : "·";
@@ -248,6 +289,131 @@ function applyVisualSettings(): void {
   el.lgOpen.classList.toggle("off", !settings.chartOpen);
   el.lgForce.classList.toggle("off", !settings.chartForce);
   el.lgCurr.classList.toggle("off", !settings.chartCurrent);
+}
+
+function updateChartTitle(): void {
+  el.chartTitle.textContent = `${settings.chartWindowSec} s 曲线`;
+}
+
+// ---------------------------------------------------------------- quick commands & history
+
+function updateQuickDisabled(): void {
+  const disabled = !link.connected || replay !== null;
+  for (const btn of el.quickList.querySelectorAll<HTMLButtonElement>(".quick-run")) btn.disabled = disabled;
+}
+
+function renderQuickCommands(): void {
+  el.quickList.innerHTML = "";
+  el.quickRow.classList.toggle("hidden", quickCommands.length === 0);
+  for (const command of quickCommands) {
+    const chip = document.createElement("span");
+    chip.className = "quick-chip";
+    const run = document.createElement("button");
+    run.type = "button";
+    run.className = "quick-run";
+    run.textContent = command;
+    run.title = `发送 ${command}`;
+    run.addEventListener("click", () => void sendCmd(command));
+    const del = document.createElement("button");
+    del.type = "button";
+    del.className = "quick-del";
+    del.textContent = "×";
+    del.title = `删除快捷指令 ${command}`;
+    del.setAttribute("aria-label", `删除快捷指令 ${command}`);
+    del.addEventListener("click", () => {
+      quickCommands = quickCommands.filter((item) => item !== command);
+      saveQuickCommands(quickCommands);
+      renderQuickCommands();
+      toast(`已删除快捷指令：${command}`);
+    });
+    chip.append(run, del);
+    el.quickList.appendChild(chip);
+  }
+  updateQuickDisabled();
+}
+
+function browseHistory(direction: -1 | 1): void {
+  if (cmdHistory.length === 0) return;
+  if (direction === -1) {
+    if (cmdHistoryIndex === -1) {
+      cmdHistoryDraft = el.cmd.value;
+      cmdHistoryIndex = cmdHistory.length - 1;
+    } else if (cmdHistoryIndex > 0) {
+      cmdHistoryIndex -= 1;
+    }
+    el.cmd.value = cmdHistory[cmdHistoryIndex]!;
+  } else {
+    if (cmdHistoryIndex === -1) return;
+    if (cmdHistoryIndex < cmdHistory.length - 1) {
+      cmdHistoryIndex += 1;
+      el.cmd.value = cmdHistory[cmdHistoryIndex]!;
+    } else {
+      cmdHistoryIndex = -1;
+      el.cmd.value = cmdHistoryDraft;
+    }
+  }
+  el.cmd.setSelectionRange(el.cmd.value.length, el.cmd.value.length);
+}
+
+function submitCommand(text: string): void {
+  const trimmed = text.trim();
+  if (!trimmed) return;
+  void sendCmd(trimmed);
+  cmdHistoryIndex = -1;
+  cmdHistoryDraft = "";
+}
+
+// ---------------------------------------------------------------- exports
+
+async function saveExportFile(filename: string, content: string, mime: string): Promise<string> {
+  if (bridge.isTauri) return bridge.exportFile(filename, content);
+  const url = URL.createObjectURL(new Blob([content], { type: mime }));
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  anchor.click();
+  URL.revokeObjectURL(url);
+  return filename;
+}
+
+async function exportCurveCsv(): Promise<ExportResult> {
+  if (!chart || chart.sampleCount() === 0) return { ok: false, message: "当前窗口没有曲线数据" };
+  const filename = `curve-${isoStamp()}.csv`;
+  const points = chart.sampleCount();
+  try {
+    const saved = await saveExportFile(filename, chart.exportCsv(), "text/csv;charset=utf-8");
+    logLine("sys", `曲线已导出（${points} 点）→ ${saved}`);
+    toast(`已导出：${saved}`);
+    return { ok: true, message: `已导出 ${filename}` };
+  } catch (error) {
+    const message = `导出失败：${String(error)}`;
+    logLine("err", message);
+    return { ok: false, message };
+  }
+}
+
+async function exportLogFile(): Promise<ExportResult> {
+  const rows = [...el.log.querySelectorAll<HTMLElement>(".log-line")];
+  if (rows.length === 0) return { ok: false, message: "当前没有日志可导出" };
+  const lines = rows.map((row) => {
+    const ts = Number(row.dataset.ts ?? 0) || Date.now();
+    const kind = row.dataset.kind ?? "sys";
+    const arrow = kind === "tx" ? "→" : kind === "rx" ? "←" : kind === "err" ? "!" : "·";
+    const text = row.querySelector(".text")?.textContent ?? "";
+    return `${fullTime(ts)} ${arrow} ${text}`;
+  });
+  const content = `# EasyPicker Twin 日志\n# 导出时间 ${fullTime(Date.now())} · ${lines.length} 行\n\n${lines.join("\n")}\n`;
+  const filename = `log-${isoStamp()}.txt`;
+  try {
+    const saved = await saveExportFile(filename, content, "text/plain;charset=utf-8");
+    logLine("sys", `日志已导出（${lines.length} 行）→ ${saved}`);
+    toast(`已导出：${saved}`);
+    return { ok: true, message: `已导出 ${filename}` };
+  } catch (error) {
+    const message = `导出失败：${String(error)}`;
+    logLine("err", message);
+    return { ok: false, message };
+  }
 }
 
 // ---------------------------------------------------------------- recording
@@ -427,10 +593,10 @@ function applyAttitude(frame: AttitudeFrame): void {
   twin?.setAttitude({ roll: frame.roll, pitch: frame.pitch, yaw: frame.yaw });
 }
 
-function feedTelemetryHex(hex: string, tsUnix: number): void {
+function feedTelemetryHex(hex: string, tsUnix: number, chartPerf?: number): void {
   void tsUnix;
   const frames = parser.push(hexToBytes(hex));
-  const nowPerf = performance.now();
+  const nowPerf = chartPerf ?? performance.now();
   for (const frame of frames) {
     if (frame.kind === "status") {
       telemetry.status = frame;
@@ -715,6 +881,8 @@ async function sendCmd(raw: string): Promise<void> {
   }
   // Never echo the PIN into the visible log or the JSONL recording.
   const masked = text.replace(/^!UNLOCK\s+\S+/i, "!UNLOCK ••••••");
+  cmdHistory = pushHistory(cmdHistory, text);
+  saveHistory(cmdHistory);
   logLine("tx", masked);
   pushRecord({ t: Date.now(), k: "cmd", s: masked });
   try {
@@ -784,6 +952,7 @@ function updateControlState(): void {
   el.btnStop.disabled = !live;
   el.cmd.disabled = !link.connected || !!replay;
   el.btnSend.disabled = !link.connected || !!replay;
+  updateQuickDisabled();
   el.ctrlMode.textContent = replay ? "回放" : "BLE 实时";
 
   let note = "";
@@ -861,6 +1030,7 @@ function tick(): void {
   }
   updateLockUI();
   updateControlState();
+  if (replay) updateReplayStrip();
   settingsPanel?.handleTick();
 }
 
@@ -897,8 +1067,54 @@ function applyReplayLine(line: RecLine): void {
   }
 }
 
+function replayTotalMs(): number {
+  const r = replay;
+  if (!r || r.lines.length === 0) return 0;
+  return Math.max(0, r.lines[r.lines.length - 1]!.t - r.baseT);
+}
+
+function replayMediaMs(): number {
+  const r = replay;
+  if (!r) return 0;
+  if (r.paused) return r.pausedMedia;
+  return clamp((performance.now() - r.startedAt) * r.speed, 0, replayTotalMs());
+}
+
+function clockText(ms: number): string {
+  const total = Math.max(0, Math.floor(ms / 1000));
+  return `${pad2(Math.floor(total / 60))}:${pad2(total % 60)}`;
+}
+
+function syncReplaySpeedUI(): void {
+  for (const btn of el.rpSpeeds.querySelectorAll<HTMLButtonElement>("button")) {
+    const active = replay !== null && Math.abs(Number(btn.dataset.value) - replay.speed) < 1e-9;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-checked", String(active));
+  }
+}
+
+function updateReplayToggle(): void {
+  const paused = replay?.paused ?? false;
+  el.rpIconPause.classList.toggle("hidden", paused);
+  el.rpIconPlay.classList.toggle("hidden", !paused);
+  el.rpToggle.setAttribute("aria-label", paused ? "继续回放" : "暂停回放");
+  el.rpToggle.title = paused ? "继续回放" : "暂停回放";
+}
+
+function updateReplayStrip(force = false): void {
+  const r = replay;
+  if (!r) return;
+  const totalMs = replayTotalMs();
+  const media = replayMediaMs();
+  if (force || !replayDragging) {
+    el.rpProgress.value = totalMs > 0 ? String(Math.round((media / totalMs) * 1000)) : "0";
+    el.rpTime.textContent = clockText(media);
+  }
+  el.rpTotal.textContent = clockText(totalMs);
+}
+
 function scheduleNextReplay(): void {
-  if (!replay) return;
+  if (!replay || replay.paused) return;
   const r = replay;
   if (r.idx >= r.lines.length) {
     finishReplay();
@@ -928,11 +1144,25 @@ function startReplay(lines: RecLine[], name: string, speed: number): void {
     return;
   }
   resetTelemetryState();
-  replay = { lines, idx: 0, baseT: lines[0]!.t, speed, startedAt: performance.now(), timer: null, name };
+  replay = {
+    lines,
+    idx: 0,
+    baseT: lines[0]!.t,
+    speed,
+    startedAt: performance.now(),
+    timer: null,
+    name,
+    paused: false,
+    pausedMedia: 0,
+  };
   el.replayBadge.classList.remove("hidden");
   el.replaySpeed.textContent = `${speed}×`;
   el.btnPlay.textContent = "停止回放";
   el.btnRecord.disabled = true;
+  el.replayStrip.classList.remove("hidden");
+  updateReplayToggle();
+  syncReplaySpeedUI();
+  updateReplayStrip(true);
   logLine("sys", `开始回放 ${name} · ${lines.length} 行 · ${speed}×`);
   scheduleNextReplay();
 }
@@ -947,7 +1177,9 @@ function stopReplay(showLog: boolean): void {
   if (!replay) return;
   if (replay.timer !== null) clearTimeout(replay.timer);
   replay = null;
+  replayDragging = false;
   el.replayBadge.classList.add("hidden");
+  el.replayStrip.classList.add("hidden");
   el.btnPlay.textContent = "回放…";
   el.btnRecord.disabled = false;
   if (showLog) {
@@ -959,16 +1191,92 @@ function stopReplay(showLog: boolean): void {
 }
 
 function changeReplaySpeed(speed: number): void {
-  if (!replay) return;
   const r = replay;
-  const target = r.lines[Math.min(r.idx, r.lines.length - 1)]!;
-  const mediaT = target.t - r.baseT;
+  if (!r) return;
+  const media = replayMediaMs();
   r.speed = speed;
-  r.startedAt = performance.now() - mediaT / speed;
-  if (r.timer !== null) clearTimeout(r.timer);
-  r.timer = null;
+  r.pausedMedia = media;
+  if (!r.paused) {
+    r.startedAt = performance.now() - media / speed;
+    if (r.timer !== null) clearTimeout(r.timer);
+    r.timer = null;
+    scheduleNextReplay();
+  }
   el.replaySpeed.textContent = `${speed}×`;
-  scheduleNextReplay();
+  el.replaySpeedSel.value = String(speed);
+  syncReplaySpeedUI();
+  updateReplayStrip(true);
+}
+
+function toggleReplayPause(): void {
+  const r = replay;
+  if (!r) return;
+  if (!r.paused) {
+    r.pausedMedia = replayMediaMs();
+    r.paused = true;
+    if (r.timer !== null) {
+      clearTimeout(r.timer);
+      r.timer = null;
+    }
+    logLine("sys", "回放已暂停");
+  } else {
+    r.paused = false;
+    r.startedAt = performance.now() - r.pausedMedia / r.speed;
+    logLine("sys", "回放继续");
+    scheduleNextReplay();
+  }
+  updateReplayToggle();
+  updateReplayStrip(true);
+}
+
+// Rebuild the offline state as of media time targetT: clear everything, replay
+// commands/replies and only the telemetry inside the chart window, mapped onto
+// a synthetic "now" timeline so the curve fills the chart immediately.
+function rebuildReplayTo(targetT: number): void {
+  const r = replay;
+  if (!r) return;
+  resetTelemetryState();
+  el.log.innerHTML = "";
+  const nowPerf = performance.now();
+  const windowMs = settings.chartWindowSec * 1000;
+  const cutoff = targetT - windowMs - 1000;
+  chart?.beginBatch();
+  for (const line of r.lines) {
+    if (line.t > targetT) break;
+    if (line.k === "cmd") {
+      if (line.s) logLine("tx", line.s, line.t);
+    } else if (line.k === "reply") {
+      if (line.d) handleReplyChunk(line.d, line.t);
+    } else if (line.k === "telem" && line.d && line.t >= cutoff) {
+      feedTelemetryHex(line.d, line.t, nowPerf - (targetT - line.t));
+    }
+  }
+  chart?.endBatch();
+}
+
+function seekReplayMedia(mediaMs: number): void {
+  const r = replay;
+  if (!r) return;
+  const target = clamp(mediaMs, 0, replayTotalMs());
+  if (r.timer !== null) {
+    clearTimeout(r.timer);
+    r.timer = null;
+  }
+  const targetT = r.baseT + target;
+  rebuildReplayTo(targetT);
+  let nextIdx = r.lines.length;
+  for (let i = 0; i < r.lines.length; i++) {
+    if (r.lines[i]!.t > targetT) {
+      nextIdx = i;
+      break;
+    }
+  }
+  r.idx = nextIdx;
+  r.pausedMedia = target;
+  r.startedAt = performance.now() - (r.paused ? 0 : target / r.speed);
+  logLine("sys", `回放定位至 ${clockText(target)}`);
+  updateReplayStrip(true);
+  if (!r.paused) scheduleNextReplay();
 }
 
 // ---------------------------------------------------------------- dialogs
@@ -1027,7 +1335,7 @@ function renderDevices(devices: DeviceInfo[]): void {
 const LAYOUT = {
   split: 7,
   topbar: 56,
-  logMin: 108,
+  logMin: 132,
   logMaxCap: 440,
   logMaxFrac: 0.46,
   logDefault: 186,
@@ -1260,6 +1568,27 @@ function bindStepper(btn: HTMLButtonElement): void {
   });
 }
 
+// ---------------------------------------------------------------- 3D view presets
+
+const viewButtons = [...document.querySelectorAll<HTMLButtonElement>(".vp-view")];
+
+function clearViewPreset(): void {
+  for (const btn of viewButtons) {
+    btn.classList.remove("active");
+    btn.setAttribute("aria-checked", "false");
+  }
+}
+
+function selectViewPreset(preset: TwinViewPreset, button?: HTMLButtonElement): void {
+  clearViewPreset();
+  const target = button ?? viewButtons.find((btn) => btn.dataset.view === preset);
+  if (target) {
+    target.classList.add("active");
+    target.setAttribute("aria-checked", "true");
+  }
+  twin?.setViewPreset(preset);
+}
+
 // ---------------------------------------------------------------- wires
 
 function dismissBootScreen(): void {
@@ -1280,6 +1609,10 @@ async function boot(): Promise<void> {
       void bridge.setWindowTheme(resolved).catch(() => undefined);
     }
     if (changed.includes("logMaxLines") || changed.includes("logShowTime")) applyLogSettings();
+    if (changed.includes("chartWindowSec")) {
+      chart?.setWindow(settings.chartWindowSec);
+      updateChartTitle();
+    }
     const visualKeys: (keyof Settings)[] = ["chartOpen", "chartForce", "chartCurrent", "showGrid", "showGlow"];
     if (changed.some((key) => visualKeys.includes(key))) applyVisualSettings();
     if (changed.includes("autoReconnect")) {
@@ -1293,11 +1626,26 @@ async function boot(): Promise<void> {
   });
   try {
     chart = new StripChart(el.chart);
+    chart.setWindow(settings.chartWindowSec);
+    updateChartTitle();
   } catch (e) {
     logLine("err", `曲线初始化失败：${String(e)}`);
   }
   try {
-    twin = await createTwin(el.twinHost);
+    twin = await createTwin(el.twinHost, {
+      onHoverPart: (label, clientX, clientY) => {
+        if (!label) {
+          el.twinTip.classList.add("hidden");
+          return;
+        }
+        const rect = el.viewport.getBoundingClientRect();
+        el.twinTip.textContent = label;
+        el.twinTip.style.left = `${Math.round(clientX - rect.left)}px`;
+        el.twinTip.style.top = `${Math.round(clientY - rect.top)}px`;
+        el.twinTip.classList.remove("hidden");
+      },
+      onOrbitStart: () => clearViewPreset(),
+    });
     el.twinLoading.classList.add("hidden");
   } catch (e) {
     el.twinLoading.textContent = `3D 模型加载失败：${String(e)}`;
@@ -1354,6 +1702,8 @@ async function boot(): Promise<void> {
       toast("已忘记上次设备");
       settingsPanel?.syncSettingsUI();
     },
+    exportLog: () => exportLogFile(),
+    exportCurveCsv: () => exportCurveCsv(),
     toast,
     confirm: (title, text, onOk) => confirmDialog(title, text, onOk),
     focusUnlock: () => {
@@ -1367,8 +1717,18 @@ async function boot(): Promise<void> {
   for (const stepBtn of document.querySelectorAll<HTMLButtonElement>(".step-btn")) {
     bindStepper(stepBtn);
   }
+  renderQuickCommands();
   applyLogSettings();
   applyVisualSettings();
+  (window as unknown as Record<string, unknown>).__appDebug = {
+    get chart() {
+      return chart;
+    },
+    get replay() {
+      return replay;
+    },
+    link,
+  };
   tick();
   setInterval(tick, 100);
   dismissBootScreen();
@@ -1407,13 +1767,46 @@ async function boot(): Promise<void> {
   el.cmd.addEventListener("keydown", (event) => {
     if (event.key === "Enter") {
       event.preventDefault();
-      void sendCmd(el.cmd.value);
+      submitCommand(el.cmd.value);
       el.cmd.value = "";
+      return;
+    }
+    if (event.key === "ArrowUp") {
+      event.preventDefault();
+      browseHistory(-1);
+      return;
+    }
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      browseHistory(1);
+      return;
+    }
+    if (event.key === "Escape" && cmdHistoryIndex !== -1) {
+      event.preventDefault();
+      cmdHistoryIndex = -1;
+      el.cmd.value = cmdHistoryDraft;
     }
   });
+  el.cmd.addEventListener("input", () => {
+    cmdHistoryIndex = -1;
+    cmdHistoryDraft = el.cmd.value;
+  });
   el.btnSend.addEventListener("click", () => {
-    void sendCmd(el.cmd.value);
+    submitCommand(el.cmd.value);
     el.cmd.value = "";
+  });
+  el.btnQuickAdd.addEventListener("click", () => {
+    const result = addQuickCommand(quickCommands, el.cmd.value);
+    if (!result.added) {
+      if (result.reason === "empty") toast("先在输入框输入指令");
+      else if (result.reason === "duplicate") toast("该指令已在快捷指令中");
+      else if (result.reason === "full") toast(`快捷指令最多 ${QUICK_MAX} 条`);
+      return;
+    }
+    quickCommands = result.list;
+    saveQuickCommands(quickCommands);
+    renderQuickCommands();
+    toast(`已收藏：${el.cmd.value.trim()}`);
   });
 
   el.pinInput.addEventListener("input", () => {
@@ -1478,7 +1871,48 @@ async function boot(): Promise<void> {
     twin?.setReference();
     logLine("sys", "参考姿态已更新（相对倾角归零）");
   });
-  el.btnView.addEventListener("click", () => twin?.resetView());
+  for (const btn of viewButtons) {
+    btn.addEventListener("click", () => {
+      const preset = btn.dataset.view as TwinViewPreset | undefined;
+      if (preset) selectViewPreset(preset, btn);
+    });
+  }
+  el.btnAutoRotate.addEventListener("click", () => {
+    autoRotateOn = !autoRotateOn;
+    twin?.setAutoRotate(autoRotateOn);
+    el.btnAutoRotate.classList.toggle("active", autoRotateOn);
+    el.btnAutoRotate.setAttribute("aria-pressed", String(autoRotateOn));
+  });
+
+  for (const speed of REPLAY_SPEEDS) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.textContent = `${speed}×`;
+    btn.dataset.value = String(speed);
+    btn.setAttribute("role", "radio");
+    btn.setAttribute("aria-checked", "false");
+    btn.addEventListener("click", () => {
+      if (replay) changeReplaySpeed(speed);
+    });
+    el.rpSpeeds.appendChild(btn);
+  }
+  function commitReplaySeek(): void {
+    if (!replay || !replayDragging) return;
+    replayDragging = false;
+    seekReplayMedia((Number(el.rpProgress.value) / 1000) * replayTotalMs());
+  }
+  el.rpToggle.addEventListener("click", () => toggleReplayPause());
+  el.rpExit.addEventListener("click", () => stopReplay(true));
+  el.rpProgress.addEventListener("pointerdown", () => {
+    if (replay) replayDragging = true;
+  });
+  el.rpProgress.addEventListener("input", () => {
+    if (!replay) return;
+    replayDragging = true;
+    el.rpTime.textContent = clockText((Number(el.rpProgress.value) / 1000) * replayTotalMs());
+  });
+  el.rpProgress.addEventListener("change", commitReplaySeek);
+  window.addEventListener("pointerup", commitReplaySeek);
 
   el.btnRecord.addEventListener("click", () => toggleRecord());
   el.btnPlay.addEventListener("click", () => {
@@ -1519,14 +1953,13 @@ async function boot(): Promise<void> {
   el.replaySpeedSel.addEventListener("change", () => {});
   el.replayBadge.addEventListener("click", () => {
     if (!replay) return;
-    const order = [0.5, 1, 2, 4];
+    const order = REPLAY_SPEEDS;
     const next = order[(order.indexOf(replay.speed) + 1) % order.length]!;
     changeReplaySpeed(next);
-    el.replaySpeedSel.value = String(next);
   });
 
   el.confirmCancel.addEventListener("click", () => el.dlgConfirm.close());
-  el.viewport.addEventListener("dblclick", () => twin?.resetView());
+  el.viewport.addEventListener("dblclick", () => selectViewPreset("iso"));
 
   // Attempt to reconnect to the remembered device.
   try {

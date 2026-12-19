@@ -2,6 +2,7 @@
 // gripper parameter page backed by DeviceStore.
 
 import {
+  CHART_WINDOW_CHOICES,
   LOG_LINE_CHOICES,
   REPLAY_SPEEDS,
   STREAM_HZ_MAX,
@@ -32,11 +33,18 @@ export interface LayoutBridge {
   reset(): void;
 }
 
+export interface ExportResult {
+  ok: boolean;
+  message: string;
+}
+
 export interface SettingsPanelDeps {
   layout: LayoutBridge;
   device: DeviceStore;
   lastDeviceLabel(): string;
   forgetLastDevice(): void;
+  exportLog(): Promise<ExportResult>;
+  exportCurveCsv(): Promise<ExportResult>;
   toast(message: string): void;
   focusUnlock(): void;
   confirm(title: string, text: string, onOk: () => void): void;
@@ -267,6 +275,36 @@ export function initSettingsPanel(deps: SettingsPanelDeps): SettingsPanel {
     btn.addEventListener("click", () => updateSettings({ replaySpeed: speed }));
     replaySeg.appendChild(btn);
   }
+
+  // ---------------------------------------------------------------- chart window & exports
+
+  const chartWindowSeg = byId<HTMLDivElement>("set-chart-window");
+  for (const seconds of CHART_WINDOW_CHOICES) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.textContent = `${seconds} s`;
+    btn.dataset.value = String(seconds);
+    btn.setAttribute("role", "radio");
+    btn.addEventListener("click", () => updateSettings({ chartWindowSec: seconds }));
+    chartWindowSeg.appendChild(btn);
+  }
+
+  function bindExport(button: HTMLButtonElement, run: () => Promise<ExportResult>): void {
+    button.addEventListener("click", async () => {
+      if (button.disabled) return;
+      button.disabled = true;
+      try {
+        const result = await run();
+        flashStatus(result.message, result.ok ? "ok" : "warn", 4200);
+      } catch (error) {
+        flashStatus(`导出失败：${String(error)}`, "err", 4200);
+      } finally {
+        button.disabled = false;
+      }
+    });
+  }
+  bindExport(byId<HTMLButtonElement>("export-log"), () => deps.exportLog());
+  bindExport(byId<HTMLButtonElement>("chart-export"), () => deps.exportCurveCsv());
 
   // ---------------------------------------------------------------- about
 
@@ -582,6 +620,11 @@ export function initSettingsPanel(deps: SettingsPanelDeps): SettingsPanel {
     if (document.activeElement !== streamHzInput) streamHzInput.value = String(settings.streamHz);
     for (const btn of replaySeg.querySelectorAll<HTMLButtonElement>("button")) {
       const active = Number(btn.dataset.value) === settings.replaySpeed;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-checked", String(active));
+    }
+    for (const btn of chartWindowSeg.querySelectorAll<HTMLButtonElement>("button")) {
+      const active = Number(btn.dataset.value) === settings.chartWindowSec;
       btn.classList.toggle("active", active);
       btn.setAttribute("aria-checked", String(active));
     }

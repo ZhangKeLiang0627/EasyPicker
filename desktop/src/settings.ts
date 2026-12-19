@@ -11,6 +11,7 @@ export interface Settings {
   chartOpen: boolean;
   chartForce: boolean;
   chartCurrent: boolean;
+  chartWindowSec: number;
   showGrid: boolean;
   showGlow: boolean;
   autoReconnect: boolean;
@@ -27,6 +28,7 @@ export const STREAM_HZ_MIN = 5;
 export const STREAM_HZ_MAX = 50;
 export const STREAM_HZ_STEP = 5;
 export const REPLAY_SPEEDS = [0.5, 1, 2, 4];
+export const CHART_WINDOW_CHOICES = [15, 30, 60, 120];
 
 export const DEFAULT_SETTINGS: Settings = {
   theme: "system",
@@ -36,6 +38,7 @@ export const DEFAULT_SETTINGS: Settings = {
   chartOpen: true,
   chartForce: true,
   chartCurrent: true,
+  chartWindowSec: 60,
   showGrid: true,
   showGlow: true,
   autoReconnect: true,
@@ -69,6 +72,7 @@ function loadSettings(): Settings {
       const hz = validStreamHz(saved.streamHz);
       if (hz !== null) result.streamHz = hz;
       if (typeof saved.replaySpeed === "number" && REPLAY_SPEEDS.includes(saved.replaySpeed)) result.replaySpeed = saved.replaySpeed;
+      if (typeof saved.chartWindowSec === "number" && CHART_WINDOW_CHOICES.includes(saved.chartWindowSec)) result.chartWindowSec = saved.chartWindowSec;
     } else {
       const legacy = localStorage.getItem(AUTO_KEY);
       if (legacy === "0") result.autoReconnect = false;
