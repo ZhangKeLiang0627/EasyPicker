@@ -42,14 +42,14 @@ export const bridge = {
     return invoke<void>("ble_disconnect");
   },
 
-  saveRecording(filename: string, content: string): Promise<string> {
+  saveRecording(filename: string, content: string, dir = ""): Promise<string> {
     if (!isTauri) return Promise.reject(new Error("saveRecording requires the Tauri runtime"));
-    return invoke<string>("recording_save", { filename, content });
+    return invoke<string>("recording_save", { filename, content, dir: dir || null });
   },
 
-  exportFile(filename: string, content: string): Promise<string> {
+  exportFile(filename: string, content: string, dir = ""): Promise<string> {
     if (!isTauri) return Promise.reject(new Error("exportFile requires the Tauri runtime"));
-    return invoke<string>("export_save", { filename, content });
+    return invoke<string>("export_save", { filename, content, dir: dir || null });
   },
 
   setWindowTheme(theme: "light" | "dark"): Promise<void> {

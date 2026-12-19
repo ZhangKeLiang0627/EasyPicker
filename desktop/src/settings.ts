@@ -18,6 +18,7 @@ export interface Settings {
   autoStream: boolean;
   streamHz: number;
   replaySpeed: number;
+  exportDir: string;
 }
 
 export const SETTINGS_KEY = "easypicker.settings.v1";
@@ -45,7 +46,20 @@ export const DEFAULT_SETTINGS: Settings = {
   autoStream: true,
   streamHz: 20,
   replaySpeed: 1,
+  exportDir: "",
 };
+
+export const EXPORT_DIR_MAX = 240;
+
+export function normalizeExportDir(raw: string): string {
+  const unquoted = raw.trim().replace(/^"(.*)"$/, "$1").replace(/^'(.*)'$/, "$1").trim();
+  return unquoted.slice(0, EXPORT_DIR_MAX);
+}
+
+export function isValidExportDir(value: string): boolean {
+  if (!value) return true;
+  return /^(?:[A-Za-z]:[\\/]|\\\\|\/|~($|[\\/]))/.test(value);
+}
 
 function clamp(value: number, lo: number, hi: number): number {
   return Math.min(hi, Math.max(lo, value));
@@ -73,6 +87,10 @@ function loadSettings(): Settings {
       if (hz !== null) result.streamHz = hz;
       if (typeof saved.replaySpeed === "number" && REPLAY_SPEEDS.includes(saved.replaySpeed)) result.replaySpeed = saved.replaySpeed;
       if (typeof saved.chartWindowSec === "number" && CHART_WINDOW_CHOICES.includes(saved.chartWindowSec)) result.chartWindowSec = saved.chartWindowSec;
+      if (typeof saved.exportDir === "string") {
+        const dir = normalizeExportDir(saved.exportDir);
+        if (isValidExportDir(dir)) result.exportDir = dir;
+      }
     } else {
       const legacy = localStorage.getItem(AUTO_KEY);
       if (legacy === "0") result.autoReconnect = false;

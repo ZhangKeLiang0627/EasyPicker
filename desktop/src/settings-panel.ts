@@ -8,6 +8,8 @@ import {
   STREAM_HZ_MAX,
   STREAM_HZ_MIN,
   STREAM_HZ_STEP,
+  isValidExportDir,
+  normalizeExportDir,
   onSettingsChange,
   resetSettings,
   resolveTheme,
@@ -59,7 +61,11 @@ const TAB_TITLES: Record<string, string> = {
   about: "关于",
 };
 
-const RECORDING_DIR = "%USERPROFILE%\\Documents\\EasyPicker\\recordings";
+const DEFAULT_RECORDINGS_LABEL = "Documents\\EasyPicker\\recordings";
+
+function effectiveSaveDir(): string {
+  return settings.exportDir || `%USERPROFILE%\\${DEFAULT_RECORDINGS_LABEL}`;
+}
 
 function byId<T extends HTMLElement>(id: string): T {
   const node = document.getElementById(id);
@@ -306,6 +312,36 @@ export function initSettingsPanel(deps: SettingsPanelDeps): SettingsPanel {
   bindExport(byId<HTMLButtonElement>("export-log"), () => deps.exportLog());
   bindExport(byId<HTMLButtonElement>("chart-export"), () => deps.exportCurveCsv());
 
+  const exportDirInput = byId<HTMLInputElement>("set-export-dir");
+  const exportDirEcho = byId<HTMLSpanElement>("set-export-dir-echo");
+  const aboutRecDir = byId<HTMLSpanElement>("about-rec-dir");
+
+  function commitExportDir(): void {
+    const value = normalizeExportDir(exportDirInput.value);
+    if (!isValidExportDir(value)) {
+      flashStatus("导出路径需为绝对路径，例如 D:\\EasyPicker", "warn", 3600);
+      exportDirInput.value = settings.exportDir;
+      return;
+    }
+    exportDirInput.value = value;
+    if (value === settings.exportDir) return;
+    updateSettings({ exportDir: value });
+    flashStatus(value ? `导出路径已设为 ${value}` : "已恢复默认导出目录", "ok");
+  }
+  exportDirInput.addEventListener("change", commitExportDir);
+  exportDirInput.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      commitExportDir();
+      exportDirInput.blur();
+    }
+  });
+  byId<HTMLButtonElement>("set-export-dir-reset").addEventListener("click", () => {
+    if (!settings.exportDir) return;
+    updateSettings({ exportDir: "" });
+    flashStatus("已恢复默认导出目录", "ok");
+  });
+
   // ---------------------------------------------------------------- about
 
   const aboutFw = byId<HTMLDivElement>("about-fw");
@@ -320,11 +356,12 @@ export function initSettingsPanel(deps: SettingsPanelDeps): SettingsPanel {
   }
 
   byId<HTMLButtonElement>("about-copy-dir").addEventListener("click", async () => {
+    const dir = effectiveSaveDir();
     try {
-      await navigator.clipboard.writeText(RECORDING_DIR);
-      deps.toast("已复制录制目录路径");
+      await navigator.clipboard.writeText(dir);
+      deps.toast("已复制保存目录路径");
     } catch {
-      deps.toast(`录制目录：${RECORDING_DIR}`);
+      deps.toast(`保存目录：${dir}`);
     }
   });
 
@@ -628,6 +665,11 @@ export function initSettingsPanel(deps: SettingsPanelDeps): SettingsPanel {
       btn.classList.toggle("active", active);
       btn.setAttribute("aria-checked", String(active));
     }
+    if (document.activeElement !== exportDirInput) exportDirInput.value = settings.exportDir;
+    exportDirEcho.textContent = settings.exportDir
+      ? `当前统一保存到：${settings.exportDir}`
+      : "留空时：exports 与 recordings 各自默认目录";
+    aboutRecDir.textContent = settings.exportDir || DEFAULT_RECORDINGS_LABEL;
     const label = deps.lastDeviceLabel();
     lastDeviceLabel.textContent = label || "—";
     forgetBtn.disabled = !label;

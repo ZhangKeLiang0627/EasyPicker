@@ -883,6 +883,17 @@ body.resizing-row, body.resizing-row * { cursor: row-resize !important; }
 .set-ctl { flex: none; display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 11.5px; }
 .set-val { min-width: 62px; text-align: right; color: var(--muted); font-size: 11.5px; }
 .set-ctl .num-box { width: 104px; }
+.path-box { display: flex; align-items: center; gap: 6px; }
+.path-input {
+  width: 228px; height: 30px; padding: 6px 8px;
+  background: var(--input-bg); border: 1px solid var(--line-strong); border-radius: 6px;
+  color: var(--text); font-family: var(--mono); font-size: 11.5px; line-height: 16px; outline: none;
+  user-select: text;
+  transition: border-color .15s, box-shadow .15s, background .15s;
+}
+.path-input:hover { border-color: var(--line-hover); background: var(--input-hover); }
+.path-input:focus { border-color: var(--amber-focus); box-shadow: 0 0 0 2px var(--amber-ring); }
+.path-input::placeholder { color: var(--placeholder); }
 .set-ctl .unit { color: var(--dim); font-size: 11px; width: 42px; flex: none; }
 .set-row.is-disabled .set-label b { opacity: .6; }
 

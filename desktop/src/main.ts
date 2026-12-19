@@ -94,6 +94,7 @@ const el = {
   quickRow: $<HTMLDivElement>("quick-row"),
   quickList: $<HTMLDivElement>("quick-list"),
   btnQuickAdd: $<HTMLButtonElement>("btn-quick-add"),
+  replayDirHint: $<HTMLElement>("replay-dir-hint"),
   btnGrip: $<HTMLButtonElement>("btn-grip"),
   btnRelease: $<HTMLButtonElement>("btn-release"),
   btnStart: $<HTMLButtonElement>("btn-start"),
@@ -295,6 +296,12 @@ function updateChartTitle(): void {
   el.chartTitle.textContent = `${settings.chartWindowSec} s 曲线`;
 }
 
+function updateReplayDirHint(): void {
+  el.replayDirHint.textContent = settings.exportDir
+    ? `${settings.exportDir}/*.jsonl`
+    : "Documents/EasyPicker/recordings/*.jsonl";
+}
+
 // ---------------------------------------------------------------- quick commands & history
 
 function updateQuickDisabled(): void {
@@ -366,7 +373,7 @@ function submitCommand(text: string): void {
 // ---------------------------------------------------------------- exports
 
 async function saveExportFile(filename: string, content: string, mime: string): Promise<string> {
-  if (bridge.isTauri) return bridge.exportFile(filename, content);
+  if (bridge.isTauri) return bridge.exportFile(filename, content, settings.exportDir);
   const url = URL.createObjectURL(new Blob([content], { type: mime }));
   const anchor = document.createElement("a");
   anchor.href = url;
@@ -467,7 +474,7 @@ async function stopRecord(save: boolean): Promise<void> {
   const filename = `rec-${isoStamp()}.jsonl`;
   try {
     if (bridge.isTauri) {
-      const savedPath = await bridge.saveRecording(filename, content);
+      const savedPath = await bridge.saveRecording(filename, content, settings.exportDir);
       logLine("sys", `录制已保存（${lines.length} 行）→ ${savedPath}`);
       toast(`已保存：${savedPath}`);
     } else {
@@ -1620,6 +1627,7 @@ async function boot(): Promise<void> {
       el.optAutoConn.checked = settings.autoReconnect;
       if (!settings.autoReconnect) cancelReconnect();
     }
+    if (changed.includes("exportDir")) updateReplayDirHint();
     if (changed.includes("streamHz") && settings.autoStream && link.connected && !lock.locked && !replay) {
       void sendCmd(`#STREAM ${settings.streamHz}`);
     }
@@ -1655,6 +1663,7 @@ async function boot(): Promise<void> {
   resetTelemetryState();
   updateConnUI();
   updateControlState();
+  updateReplayDirHint();
   initLayout();
   settingsPanel = initSettingsPanel({
     layout: {

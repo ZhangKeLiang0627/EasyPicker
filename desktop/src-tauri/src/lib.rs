@@ -367,7 +367,34 @@ async fn ble_disconnect(app: AppHandle, state: State<'_, BleState>) -> Result<()
     Ok(())
 }
 
-fn save_user_file(folder: &str, filename: &str, content: &str) -> Result<String, String> {
+fn user_home() -> Result<std::path::PathBuf, String> {
+    std::env::var("USERPROFILE")
+        .or_else(|_| std::env::var("HOME"))
+        .map(std::path::PathBuf::from)
+        .map_err(|_| "cannot locate user home".to_string())
+}
+
+fn resolve_export_dir(folder: &str, custom_dir: Option<&str>) -> Result<std::path::PathBuf, String> {
+    let trimmed = custom_dir.unwrap_or("").trim().trim_matches('"').trim();
+    if trimmed.is_empty() {
+        return Ok(user_home()?.join("Documents").join("EasyPicker").join(folder));
+    }
+    let dir = match trimmed.strip_prefix('~') {
+        Some(rest) => user_home()?.join(rest.trim_start_matches(['/', '\\'])),
+        None => std::path::PathBuf::from(trimmed),
+    };
+    if !dir.is_absolute() {
+        return Err(format!("导出路径必须是绝对路径：{trimmed}"));
+    }
+    Ok(dir)
+}
+
+fn save_user_file(
+    folder: &str,
+    custom_dir: Option<&str>,
+    filename: &str,
+    content: &str,
+) -> Result<String, String> {
     let safe: String = filename
         .chars()
         .map(|c| {
@@ -381,13 +408,7 @@ fn save_user_file(folder: &str, filename: &str, content: &str) -> Result<String,
     if safe.is_empty() {
         return Err("empty filename".into());
     }
-    let home = std::env::var("USERPROFILE")
-        .or_else(|_| std::env::var("HOME"))
-        .map_err(|_| "cannot locate user home".to_string())?;
-    let dir = std::path::PathBuf::from(home)
-        .join("Documents")
-        .join("EasyPicker")
-        .join(folder);
+    let dir = resolve_export_dir(folder, custom_dir)?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("mkdir failed: {e}"))?;
     let path = dir.join(safe);
     std::fs::write(&path, content).map_err(|e| format!("write failed: {e}"))?;
@@ -395,13 +416,13 @@ fn save_user_file(folder: &str, filename: &str, content: &str) -> Result<String,
 }
 
 #[tauri::command]
-fn recording_save(filename: String, content: String) -> Result<String, String> {
-    save_user_file("recordings", &filename, &content)
+fn recording_save(filename: String, content: String, dir: Option<String>) -> Result<String, String> {
+    save_user_file("recordings", dir.as_deref(), &filename, &content)
 }
 
 #[tauri::command]
-fn export_save(filename: String, content: String) -> Result<String, String> {
-    save_user_file("exports", &filename, &content)
+fn export_save(filename: String, content: String, dir: Option<String>) -> Result<String, String> {
+    save_user_file("exports", dir.as_deref(), &filename, &content)
 }
 
 #[tauri::command]

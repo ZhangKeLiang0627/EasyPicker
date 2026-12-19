@@ -294,7 +294,7 @@
         <button class="dlg-close" data-close="dlg-replay">✕</button>
       </div>
       <div class="dlg-body">
-        <p class="dim small">选择录制文件（<code>Documents/EasyPicker/recordings/*.jsonl</code>）。回放离线复现遥测曲线、3D 姿态与命令日志；回放中可暂停、拖动进度条定位并切换速度。</p>
+        <p class="dim small">选择录制文件（<code id="replay-dir-hint">Documents/EasyPicker/recordings/*.jsonl</code>）。回放离线复现遥测曲线、3D 姿态与命令日志；回放中可暂停、拖动进度条定位并切换速度。</p>
         <div class="replay-opts">
           <label>速度
             <select id="replay-speed-sel">
@@ -389,6 +389,20 @@
               <div class="set-row">
                 <div class="set-label"><b>默认布局</b><span>恢复状态栏与日志的默认尺寸</span></div>
                 <div class="set-ctl"><button id="set-layout-reset" type="button" class="btn ghost small">恢复默认</button></div>
+              </div>
+              <div class="set-group-label">导出与录制</div>
+              <div class="set-row">
+                <div class="set-label">
+                  <b>导出路径</b>
+                  <span>日志、曲线与回放录制的保存目录；需为绝对路径，留空使用默认目录</span>
+                  <span id="set-export-dir-echo">留空时：exports 与 recordings 各自默认目录</span>
+                </div>
+                <div class="set-ctl">
+                  <div class="path-box">
+                    <input id="set-export-dir" class="path-input" type="text" spellcheck="false" autocomplete="off" placeholder="默认（Documents\EasyPicker）" aria-label="导出路径" />
+                    <button id="set-export-dir-reset" type="button" class="btn ghost small">默认</button>
+                  </div>
+                </div>
               </div>
               <div class="set-group-label">日志</div>
               <div class="set-row">
@@ -513,7 +527,7 @@
               </div>
               <div class="set-group-label">数据</div>
               <div class="set-row">
-                <div class="set-label"><b>录制目录</b><span>Documents\EasyPicker\recordings</span></div>
+                <div class="set-label"><b>录制目录</b><span id="about-rec-dir">Documents\EasyPicker\recordings</span></div>
                 <div class="set-ctl"><button id="about-copy-dir" type="button" class="btn ghost small">复制路径</button></div>
               </div>
               <div class="set-group-label">重置</div>
