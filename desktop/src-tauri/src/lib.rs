@@ -395,6 +395,16 @@ fn recording_save(filename: String, content: String) -> Result<String, String> {
     Ok(path.to_string_lossy().to_string())
 }
 
+#[tauri::command]
+fn window_set_theme(window: tauri::WebviewWindow, theme: String) -> Result<(), String> {
+    let next = match theme.as_str() {
+        "light" => Some(tauri::Theme::Light),
+        "dark" => Some(tauri::Theme::Dark),
+        _ => None,
+    };
+    window.set_theme(next).map_err(|e| e.to_string())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -404,7 +414,8 @@ pub fn run() {
             ble_connect,
             ble_write,
             ble_disconnect,
-            recording_save
+            recording_save,
+            window_set_theme
         ])
         // The window starts hidden (backgroundColor matches the app) and is revealed
         // only once the page has loaded, so cold starts never flash white/blank.

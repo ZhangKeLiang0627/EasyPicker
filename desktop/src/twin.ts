@@ -30,6 +30,11 @@ const SENSOR_TO_MODEL = new THREE.Quaternion().setFromRotationMatrix(
   ),
 );
 
+export interface TwinRenderOptions {
+  showGrid: boolean;
+  showGlow: boolean;
+}
+
 export interface Twin {
   setStatus(status: StatusFrame | null): void;
   setAttitude(frame: { roll: number; pitch: number; yaw: number } | null): void;
@@ -37,6 +42,8 @@ export interface Twin {
   setReference(): void;
   resetView(): void;
   setStale(stale: boolean): void;
+  setTheme(theme: "light" | "dark"): void;
+  setRenderOptions(options: Partial<TwinRenderOptions>): void;
 }
 
 export async function createTwin(container: HTMLElement): Promise<Twin> {
@@ -78,13 +85,19 @@ export async function createTwin(container: HTMLElement): Promise<Twin> {
   rim.position.set(40, 180, -260);
   scene.add(rim);
 
-  const grid = new THREE.GridHelper(560, 28, 0x2b3d52, 0x1a2838);
-  grid.position.y = -20;
-  const gridMat = grid.material as THREE.Material;
-  gridMat.transparent = true;
-  gridMat.opacity = 0.55;
-  gridMat.depthWrite = false;
-  scene.add(grid);
+  function makeGrid(primary: number, secondary: number): THREE.GridHelper {
+    const helper = new THREE.GridHelper(560, 28, primary, secondary);
+    helper.position.y = -20;
+    const material = helper.material as THREE.Material;
+    material.transparent = true;
+    material.opacity = 0.55;
+    material.depthWrite = false;
+    helper.visible = false;
+    scene.add(helper);
+    return helper;
+  }
+  const gridDark = makeGrid(0x2b3d52, 0x1a2838);
+  const gridLight = makeGrid(0xb8c3d1, 0xd9e0e8);
 
   // attitudePivot rotates about the model centre; modelOffset cancels the pivot offset so
   // the GLB vertices stay in their assembly coordinates.
@@ -166,6 +179,7 @@ export async function createTwin(container: HTMLElement): Promise<Twin> {
   const ledGeometry = new THREE.SphereGeometry(1.3, 12, 8);
   const ledMaterials: THREE.MeshBasicMaterial[] = [];
   const glowMaterials: THREE.SpriteMaterial[] = [];
+  const glowSprites: THREE.Sprite[] = [];
   for (let i = 0; i < RING_LED_COUNT; i++) {
     const mat = new THREE.MeshBasicMaterial({ color: 0x000000, toneMapped: false });
     ledMaterials.push(mat);
@@ -188,7 +202,36 @@ export async function createTwin(container: HTMLElement): Promise<Twin> {
     glow.position.copy(ringLedPosition(i, 22.9));
     glow.scale.set(7.5, 7.5, 1);
     glow.renderOrder = 3;
+    glowSprites.push(glow);
     ledGroup.add(glow);
+  }
+
+  let theme: "light" | "dark" = "dark";
+  let showGrid = true;
+  let showGlow = true;
+
+  function applySceneTheme(): void {
+    const light = theme === "light";
+    gridDark.visible = showGrid && !light;
+    gridLight.visible = showGrid && light;
+    scene.environmentIntensity = light ? 1.1 : 0.9;
+    hemi.intensity = light ? 0.95 : 0.55;
+    hemi.groundColor.setHex(light ? 0x7a8696 : 0x1a2230);
+    fill.intensity = light ? 0.5 : 0.9;
+    rim.intensity = light ? 0.3 : 0.55;
+    if (ringShellMaterial) {
+      ringShellMaterial.color.setHex(light ? 0xaab4c2 : 0x4a5260);
+      ringShellMaterial.opacity = light ? 0.5 : 0.42;
+    }
+    for (const sprite of glowSprites) sprite.visible = showGlow;
+    for (const material of glowMaterials) {
+      const blending = light ? THREE.NormalBlending : THREE.AdditiveBlending;
+      if (material.blending !== blending) {
+        material.blending = blending;
+        material.needsUpdate = true;
+      }
+    }
+    applyLedFrame();
   }
 
   let ledFrame: LedFrame | null = null;
@@ -211,7 +254,8 @@ export async function createTwin(container: HTMLElement): Promise<Twin> {
       const peak = Math.max(r, g, b) / 255;
       const glowMat = glowMaterials[i]!;
       glowMat.color.copy(tmpLedColor);
-      glowMat.opacity = peak > 0 ? 0.18 + 0.8 * peak : 0;
+      const light = theme === "light";
+      glowMat.opacity = peak > 0 ? (light ? 0.08 + 0.5 * peak : 0.18 + 0.8 * peak) : 0;
       sumR += r;
       sumG += g;
       sumB += b;
@@ -223,7 +267,7 @@ export async function createTwin(container: HTMLElement): Promise<Twin> {
         sumB / (RING_LED_COUNT * 255),
         THREE.SRGBColorSpace,
       );
-      ringShellMaterial.emissive.copy(tmpLedColor).multiplyScalar(1.6);
+      ringShellMaterial.emissive.copy(tmpLedColor).multiplyScalar(theme === "light" ? 0.7 : 1.6);
     }
   }
   applyLedFrame();
@@ -347,6 +391,18 @@ export async function createTwin(container: HTMLElement): Promise<Twin> {
 
     setStale(_stale: boolean): void {
       // Visual dimming is handled with CSS classes on the viewport (keeps last real frame).
+    },
+
+    setTheme(next: "light" | "dark"): void {
+      if (theme === next) return;
+      theme = next;
+      applySceneTheme();
+    },
+
+    setRenderOptions(options: Partial<TwinRenderOptions>): void {
+      if (options.showGrid !== undefined) showGrid = options.showGrid;
+      if (options.showGlow !== undefined) showGlow = options.showGlow;
+      applySceneTheme();
     },
   };
   // Debug handle for the dev console / automated checks.

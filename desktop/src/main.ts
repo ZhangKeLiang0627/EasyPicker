@@ -18,6 +18,9 @@ import {
 } from "./proto";
 import { StripChart } from "./chart";
 import { createTwin, type Twin } from "./twin";
+import { initSettings, onSettingsChange, resolveTheme, settings, updateSettings, type Settings } from "./settings";
+import { DeviceStore } from "./device-config";
+import { initSettingsPanel, type SettingsPanel } from "./settings-panel";
 
 function $<T extends HTMLElement>(id: string): T {
   const node = document.getElementById(id);
@@ -65,6 +68,9 @@ const el = {
   attGyro: $<HTMLDivElement>("att-gyro"),
   chart: $<HTMLCanvasElement>("chart"),
   chartRange: $<HTMLDivElement>("chart-range"),
+  lgOpen: $<HTMLSpanElement>("lg-open"),
+  lgForce: $<HTMLSpanElement>("lg-force"),
+  lgCurr: $<HTMLSpanElement>("lg-curr"),
   btnGrip: $<HTMLButtonElement>("btn-grip"),
   btnRelease: $<HTMLButtonElement>("btn-release"),
   btnStart: $<HTMLButtonElement>("btn-start"),
@@ -170,6 +176,24 @@ let recordStart = 0;
 let recordTimer: number | null = null;
 let replay: ReplayState | null = null;
 let toastTimer: number | null = null;
+let settingsPanel: SettingsPanel | null = null;
+
+const device = new DeviceStore({
+  send: (cmd) => void sendCmd(cmd),
+  state: () => ({
+    connected: link.connected,
+    locked: lock.locked,
+    moving: isMovingState(),
+    replay: replay !== null,
+  }),
+  confirm: (title, text, onOk) => confirmDialog(title, text, onOk),
+  emit: () => settingsPanel?.onDeviceUpdate(),
+});
+
+function isMovingState(): boolean {
+  const status = telemetry.status;
+  return status !== null && (status.state === 2 || status.state === 5);
+}
 
 // ---------------------------------------------------------------- utilities
 
@@ -204,8 +228,26 @@ function logLine(kind: "tx" | "rx" | "sys" | "err", text: string, tsUnix?: numbe
   row.append(t, dir, body);
   const nearBottom = el.log.scrollHeight - el.log.scrollTop - el.log.clientHeight < 48;
   el.log.appendChild(row);
-  while (el.log.childElementCount > 420) el.log.firstElementChild?.remove();
-  if (nearBottom) el.log.scrollTop = el.log.scrollHeight;
+  trimLog();
+  if (nearBottom && settings.logAutoScroll) el.log.scrollTop = el.log.scrollHeight;
+}
+
+function trimLog(): void {
+  while (el.log.childElementCount > settings.logMaxLines) el.log.firstElementChild?.remove();
+}
+
+function applyLogSettings(): void {
+  el.log.classList.toggle("no-time", !settings.logShowTime);
+  trimLog();
+}
+
+function applyVisualSettings(): void {
+  chart?.setVisible({ open: settings.chartOpen, force: settings.chartForce, current: settings.chartCurrent });
+  twin?.setTheme(resolveTheme());
+  twin?.setRenderOptions({ showGrid: settings.showGrid, showGlow: settings.showGlow });
+  el.lgOpen.classList.toggle("off", !settings.chartOpen);
+  el.lgForce.classList.toggle("off", !settings.chartForce);
+  el.lgCurr.classList.toggle("off", !settings.chartCurrent);
 }
 
 // ---------------------------------------------------------------- recording
@@ -285,6 +327,7 @@ function pushRecord(line: RecLine): void {
 function resetTelemetryState(): void {
   parser.reset();
   replyBuf = "";
+  device.clear();
   resetLockState();
   telemetry.status = null;
   telemetry.attitude = null;
@@ -463,9 +506,13 @@ function updateLockUI(): void {
 }
 
 function handleReplyLine(line: string): void {
+  device.handleReply(line);
   if (line === "ok unlocked") {
     setLocked(false);
     logLine("sys", "BLE 通道已解锁（本次连接内有效）");
+    if (settings.autoStream && (telemetry.sync?.streamHz ?? -1) !== settings.streamHz) {
+      void sendCmd(`#STREAM ${settings.streamHz}`);
+    }
   } else if (line === "ok locked") {
     setLocked(true);
     logLine("sys", "BLE 通道已锁定");
@@ -613,16 +660,18 @@ async function connectTo(address: string, name: string | undefined, isRetry: boo
     void sendCmd("#INFO");
     void sendCmd("#STATUS");
     void sendCmd("#CONFIG");
+    void sendCmd("#LED");
     void sendCmd("#STREAM");
     window.setTimeout(() => {
       if (!link.connected || replay) return;
       if (telemetry.lastSyncTs === 0) {
         if (lock.locked) {
-          logLine("sys", "未收到遥测（通道锁定中：解锁后可发 #STREAM 20）");
+          logLine("sys", `未收到遥测（通道锁定中：解锁后可发 #STREAM ${settings.streamHz}）`);
           return;
         }
-        logLine("sys", "未收到遥测，请求 #STREAM 20");
-        void sendCmd("#STREAM 20");
+        if (!settings.autoStream) return;
+        logLine("sys", `未收到遥测，请求 #STREAM ${settings.streamHz}`);
+        void sendCmd(`#STREAM ${settings.streamHz}`);
       }
     }, 1600);
   } catch (e) {
@@ -803,11 +852,16 @@ function tick(): void {
   }
   const ranges = chart?.ranges();
   if (ranges) {
-    const text = `满量程 · 开度 100% · 力 0–${ranges.forceN} N · 电流 ±${ranges.currentMa} mA`;
+    const parts: string[] = ["满量程"];
+    if (ranges.open) parts.push("开度 100%");
+    if (ranges.force) parts.push(`力 0–${ranges.forceN} N`);
+    if (ranges.current) parts.push(`电流 ±${ranges.currentMa} mA`);
+    const text = parts.join(" · ");
     if (el.chartRange.textContent !== text) el.chartRange.textContent = text;
   }
   updateLockUI();
   updateControlState();
+  settingsPanel?.handleTick();
 }
 
 // ---------------------------------------------------------------- playback
@@ -1023,6 +1077,7 @@ function applyLayout(): void {
   el.splitLog.setAttribute("aria-valuemin", String(lMin));
   el.splitLog.setAttribute("aria-valuemax", String(lMax));
   el.splitLog.setAttribute("aria-valuenow", String(layout.logH));
+  settingsPanel?.onLayoutChange();
 }
 
 function saveLayout(): void {
@@ -1154,6 +1209,7 @@ function initLayout(): void {
 // ---------------------------------------------------------------- steppers
 
 function stepNumberInput(input: HTMLInputElement, dir: number): void {
+  if (input.disabled) return;
   const min = input.min !== "" ? Number(input.min) : -Infinity;
   const max = input.max !== "" ? Number(input.max) : Infinity;
   const stepAttr = input.step && input.step !== "any" ? input.step : "1";
@@ -1214,6 +1270,27 @@ function dismissBootScreen(): void {
 }
 
 async function boot(): Promise<void> {
+  initSettings();
+  void bridge.setWindowTheme(resolveTheme()).catch(() => undefined);
+  onSettingsChange((changed, themeChanged) => {
+    if (themeChanged) {
+      const resolved = resolveTheme();
+      chart?.refreshTheme();
+      twin?.setTheme(resolved);
+      void bridge.setWindowTheme(resolved).catch(() => undefined);
+    }
+    if (changed.includes("logMaxLines") || changed.includes("logShowTime")) applyLogSettings();
+    const visualKeys: (keyof Settings)[] = ["chartOpen", "chartForce", "chartCurrent", "showGrid", "showGlow"];
+    if (changed.some((key) => visualKeys.includes(key))) applyVisualSettings();
+    if (changed.includes("autoReconnect")) {
+      link.autoReconnect = settings.autoReconnect;
+      el.optAutoConn.checked = settings.autoReconnect;
+      if (!settings.autoReconnect) cancelReconnect();
+    }
+    if (changed.includes("streamHz") && settings.autoStream && link.connected && !lock.locked && !replay) {
+      void sendCmd(`#STREAM ${settings.streamHz}`);
+    }
+  });
   try {
     chart = new StripChart(el.chart);
   } catch (e) {
@@ -1231,9 +1308,67 @@ async function boot(): Promise<void> {
   updateConnUI();
   updateControlState();
   initLayout();
+  settingsPanel = initSettingsPanel({
+    layout: {
+      get: () => ({ panelW: layout.panelW, logH: layout.logH }),
+      bounds: () => {
+        const [panelMin, panelMax] = panelBounds();
+        const [logMin, logMax] = logBounds();
+        return { panelMin, panelMax, logMin, logMax };
+      },
+      setPanelW: (value) => {
+        layout.panelW = value;
+        applyLayout();
+        saveLayout();
+      },
+      setLogH: (value) => {
+        layout.logH = value;
+        applyLayout();
+        saveLayout();
+      },
+      reset: () => {
+        layout.panelW = LAYOUT.panelDefault;
+        layout.logH = LAYOUT.logDefault;
+        applyLayout();
+        saveLayout();
+      },
+    },
+    device,
+    lastDeviceLabel: () => {
+      try {
+        const raw = localStorage.getItem(LAST_KEY);
+        if (!raw) return "";
+        const saved = JSON.parse(raw) as { address?: string; name?: string };
+        if (!saved.address) return "";
+        return saved.name ? `${saved.name} · ${saved.address}` : saved.address;
+      } catch {
+        return "";
+      }
+    },
+    forgetLastDevice: () => {
+      try {
+        localStorage.removeItem(LAST_KEY);
+      } catch {
+        /* ignore */
+      }
+      toast("已忘记上次设备");
+      settingsPanel?.syncSettingsUI();
+    },
+    toast,
+    confirm: (title, text, onOk) => confirmDialog(title, text, onOk),
+    focusUnlock: () => {
+      const dlg = document.getElementById("dlg-settings") as HTMLDialogElement | null;
+      if (dlg?.open) dlg.close();
+      const panelEl = document.querySelector<HTMLElement>(".panel");
+      panelEl?.scrollTo({ top: panelEl.scrollHeight, behavior: "smooth" });
+      if (link.connected && !replay && lock.locked) el.pinInput.focus();
+    },
+  });
   for (const stepBtn of document.querySelectorAll<HTMLButtonElement>(".step-btn")) {
     bindStepper(stepBtn);
   }
+  applyLogSettings();
+  applyVisualSettings();
   tick();
   setInterval(tick, 100);
   dismissBootScreen();
@@ -1258,10 +1393,10 @@ async function boot(): Promise<void> {
   });
   el.btnRescan.addEventListener("click", () => void runScan());
   el.optAutoConn.addEventListener("change", () => {
-    link.autoReconnect = el.optAutoConn.checked;
+    if (el.optAutoConn.checked !== settings.autoReconnect) updateSettings({ autoReconnect: el.optAutoConn.checked });
   });
 
-  for (const closeBtn of document.querySelectorAll<HTMLButtonElement>(".dlg-close")) {
+  for (const closeBtn of document.querySelectorAll<HTMLButtonElement>('[data-close]:not([data-close="dlg-settings"])')) {
     closeBtn.addEventListener("click", () => {
       const target = closeBtn.dataset.close;
       if (target) (document.getElementById(target) as HTMLDialogElement | null)?.close();
@@ -1353,6 +1488,7 @@ async function boot(): Promise<void> {
     }
     pendingReplay = null;
     el.replayFileName.textContent = "未选择文件";
+    el.replaySpeedSel.value = String(settings.replaySpeed);
     el.replayStart.disabled = true;
     el.dlgReplay.showModal();
   });
@@ -1395,9 +1531,9 @@ async function boot(): Promise<void> {
   // Attempt to reconnect to the remembered device.
   try {
     const savedRaw = localStorage.getItem(LAST_KEY);
-    const auto = localStorage.getItem(AUTO_KEY) !== "0";
-    link.autoReconnect = auto;
-    if (bridge.isTauri && savedRaw && auto) {
+    link.autoReconnect = settings.autoReconnect;
+    el.optAutoConn.checked = settings.autoReconnect;
+    if (bridge.isTauri && savedRaw && settings.autoReconnect) {
       const saved = JSON.parse(savedRaw) as { address?: string; name?: string; rssi?: number | null };
       if (saved.address) {
         link.rssi = saved.rssi ?? null;

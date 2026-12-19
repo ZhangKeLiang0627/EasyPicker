@@ -12,6 +12,7 @@ Tauri 2 桌面应用：Rust `btleplug` 做 BLE 桥（WinRT），Web 前端做 3D
 - 控制卡的数值输入（目标 % / 力度 A / 速度 %）使用深色定制步进器（▲▼ 按钮，悬停/按下反馈琥珀色，长按可连续增减，`min`/`max`/`step` 自动夹紧）；空值按下取 `min` 作为起点
 - 录制：所有 BLE 收（`telem`/`reply` 原始 hex）与发出指令按时间戳写 JSONL 到 `Documents/EasyPicker/recordings/`
 - 回放：选择 JSONL 按原时间轴离线复现遥测、曲线、姿态与日志（0.5×/1×/2×/4×）
+- 设置（顶栏齿轮或 `Ctrl+,`）：外观（跟随系统 / 白天 / 黑色，原生标题栏与启动首帧同步）、工作区（布局滑杆、日志行数/滚动/时间戳）、曲线与 3D 开关、连接与遥测、夹爪参数（`#CONFIG` / `#PARAM` / `#LED` / `#STREAM` / `#CAN` / `#SAVE` / `#RESET`，草稿点标记、按依赖顺序应用、改极性/复位/CAN 二次确认，锁定或运动中只读并带「去解锁」）、关于；本机偏好存 `localStorage`（`easypicker.settings.v1`）
 
 ## 构建 / 运行
 

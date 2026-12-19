@@ -47,6 +47,11 @@ export const bridge = {
     return invoke<string>("recording_save", { filename, content });
   },
 
+  setWindowTheme(theme: "light" | "dark"): Promise<void> {
+    if (!isTauri) return Promise.resolve();
+    return invoke<void>("window_set_theme", { theme });
+  },
+
   onEvent(callback: (event: BleEvent) => void): Promise<UnlistenFn> {
     if (!isTauri) return Promise.resolve(() => undefined);
     return listen<BleEvent>("ble-event", (event) => callback(event.payload));
