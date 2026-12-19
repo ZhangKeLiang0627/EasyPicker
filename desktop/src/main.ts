@@ -684,7 +684,7 @@ function handleReplyLine(line: string): void {
     setLocked(false);
     logLine("sys", "BLE 通道已解锁（本次连接内有效）");
     if (settings.autoStream && (telemetry.sync?.streamHz ?? -1) !== settings.streamHz) {
-      void sendCmd(`#STREAM ${settings.streamHz}`);
+      void sendCmd(`#STREAM ${settings.streamHz}`, false);
     }
   } else if (line === "ok locked") {
     setLocked(true);
@@ -830,11 +830,11 @@ async function connectTo(address: string, name: string | undefined, isRetry: boo
     logLine("sys", `已连接 ${link.name}（${address}）${info ? ` · ${info}` : ""}`);
     updateConnUI();
     // Handshake: identify, status, config snapshot.
-    void sendCmd("#INFO");
-    void sendCmd("#STATUS");
-    void sendCmd("#CONFIG");
-    void sendCmd("#LED");
-    void sendCmd("#STREAM");
+    void sendCmd("#INFO", false);
+    void sendCmd("#STATUS", false);
+    void sendCmd("#CONFIG", false);
+    void sendCmd("#LED", false);
+    void sendCmd("#STREAM", false);
     window.setTimeout(() => {
       if (!link.connected || replay) return;
       if (telemetry.lastSyncTs === 0) {
@@ -844,7 +844,7 @@ async function connectTo(address: string, name: string | undefined, isRetry: boo
         }
         if (!settings.autoStream) return;
         logLine("sys", `未收到遥测，请求 #STREAM ${settings.streamHz}`);
-        void sendCmd(`#STREAM ${settings.streamHz}`);
+        void sendCmd(`#STREAM ${settings.streamHz}`, false);
       }
     }, 1600);
   } catch (e) {
@@ -875,7 +875,7 @@ async function manualDisconnect(): Promise<void> {
   updateConnUI();
 }
 
-async function sendCmd(raw: string): Promise<void> {
+async function sendCmd(raw: string, recordHistory = true): Promise<void> {
   const text = raw.trim();
   if (!text) return;
   if (replay) {
@@ -888,8 +888,10 @@ async function sendCmd(raw: string): Promise<void> {
   }
   // Never echo the PIN into the visible log or the JSONL recording.
   const masked = text.replace(/^!UNLOCK\s+\S+/i, "!UNLOCK ••••••");
-  cmdHistory = pushHistory(cmdHistory, text);
-  saveHistory(cmdHistory);
+  if (recordHistory) {
+    cmdHistory = pushHistory(cmdHistory, text);
+    saveHistory(cmdHistory);
+  }
   logLine("tx", masked);
   pushRecord({ t: Date.now(), k: "cmd", s: masked });
   try {
@@ -1629,7 +1631,7 @@ async function boot(): Promise<void> {
     }
     if (changed.includes("exportDir")) updateReplayDirHint();
     if (changed.includes("streamHz") && settings.autoStream && link.connected && !lock.locked && !replay) {
-      void sendCmd(`#STREAM ${settings.streamHz}`);
+      void sendCmd(`#STREAM ${settings.streamHz}`, false);
     }
   });
   try {

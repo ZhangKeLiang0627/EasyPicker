@@ -137,6 +137,20 @@ async fn ble_connect(
     state: State<'_, BleState>,
     address: String,
 ) -> Result<String, String> {
+    // Drop any previous connection before scanning: an already connected peripheral
+    // does not advertise, so a stale connection would make the scan come up empty.
+    let previous = {
+        let mut inner = state.inner.lock().unwrap();
+        inner.epoch += 1;
+        inner.connected = false;
+        inner.cmd_char = None;
+        inner.name = None;
+        inner.peripheral.take()
+    };
+    if let Some(old) = previous {
+        let _ = old.disconnect().await;
+    }
+
     // Locate the peripheral (cached list first, then one fresh scan).
     let adapter = get_adapter().await?;
     let target = norm_addr(&address);
@@ -157,19 +171,6 @@ async fn ble_connect(
         }
     }
     let peripheral = found.ok_or_else(|| format!("device not found: {address}"))?;
-
-    // Drop any previous connection first.
-    let previous = {
-        let mut inner = state.inner.lock().unwrap();
-        inner.epoch += 1;
-        inner.connected = false;
-        inner.cmd_char = None;
-        inner.name = None;
-        inner.peripheral.take()
-    };
-    if let Some(old) = previous {
-        let _ = old.disconnect().await;
-    }
 
     peripheral
         .connect_with_timeout(Duration::from_secs(15))
