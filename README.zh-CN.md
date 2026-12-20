@@ -5,7 +5,7 @@
 <h1 align="center">EasyPicker</h1>
 
 <p align="center">
-基于 ESP32-S3 的单轴 BLDC 夹爪（picker）：FOC 固件、3D 数字孪生上位机、驱动板硬件设计与 3D 结构文件。
+基于 ESP32-S3 的单轴 BLDC 夹爪（picker）：MCU 固件、3D 数字孪生上位机、驱动板硬件设计与 3D 结构文件。
 </p>
 
 <p align="center">
@@ -47,10 +47,10 @@
 EasyPicker 是一款由单颗 2808 BLDC 电机经齿条-齿轮与微型直线导轨机构驱动的双指夹爪（picker）。本仓库包含 ESP32-S3 固件（ESP-IDF 5.4.1 与
 [`espressif/esp_simplefoc`](https://components.espressif.com/components/espressif/esp_simplefoc)）、EasyPicker Twin 上位机，以及硬件与结构设计文件。
 
-- **FOC 驱动**：MP6540GU 三相功率级，电流（iq/id）、速度、位置三环闭环控制。
+- **FOC 驱动**：MP6540GU 三相功率级（30 V / 3 A max），电流（iq/id）、速度、位置三环闭环控制。
 - **14 位绝对角度**：MT6816 磁编码器，SPI 接口，带奇偶校验。
 - **夹爪控制**：回零与行程标定、带力度控制的张开 / 闭合、接触检测、保持与状态遥测。
-- **控制接口**：UART0 与 BLE（PIN 锁定）共用一套文本指令（`!` `#` `>`）；CAN（TWAI，1 Mbit/s）走独立的帧协议，与 [Dummy-Robot](https://github.com/peng-zhihui/Dummy-Robot) 机械臂使用同一套 CAN 总线协议。
+- **控制接口**：UART0 与 BLE（PIN 锁定）共用一套文本指令 [**Gripper Command**](docs/gripper-protocol.md)（`!` `#` `>`）；CAN（TWAI，1 Mbit/s）走独立的帧协议，与 [Dummy-Robot](https://github.com/peng-zhihui/Dummy-Robot) 机械臂使用同一套 CAN 总线协议。
 - **板载反馈**：24 颗 RGB 灯环、QMI8658 IMU、母线电压与温度监测。
 - **上位机**：EasyPicker Twin 提供 3D 孪生、实时遥测与曲线，以及会话录制 / 回放。
 
@@ -79,7 +79,7 @@ EasyPicker 是一款由单颗 2808 BLDC 电机经齿条-齿轮与微型直线导
 | 母线电压 / NTC | IO8 / IO10 | ADC |
 | 节点号拨码 | IO40 / IO41 / IO42 | node = 拨码值 + 1 |
 
-2808 电机：7 对极，24 V 标称供电（母线高于 17 V 才允许运动），电流限幅 1.0 A。
+**电机（Motor）：** 当前使用 2808，7 对极，24 V 标称供电，电流限幅 1.0 A。
 
 ## 快速开始
 
@@ -91,10 +91,10 @@ EasyPicker 是一款由单颗 2808 BLDC 电机经齿条-齿轮与微型直线导
 cd firmware
 idf.py set-target esp32s3     # 仅首次需要
 idf.py build
-idf.py -p PORT flash          # ROM 下载器在 USB Serial/JTAG 口上
+idf.py -p PORT flash          # 通过 USB 口（USB Serial/JTAG）烧录
 ```
 
-控制台位于 **UART0**（TX IO43 / RX IO44，115200 8N1），与烧录口不是同一个口；输入 `h` 可列出底层调参指令。
+固件通过 USB 口烧录；控制台位于 **UART0**（TX IO43 / RX IO44，115200 8N1），输入 `h` 可列出底层调参指令。
 `sdkconfig.defaults` 已设定 16 MB flash、80 MHz 八线 PSRAM 和 1 kHz FreeRTOS 节拍；移动工程目录后需执行一次 `idf.py fullclean`。
 
 首次运行（通过 UART0）：
@@ -113,7 +113,7 @@ EasyPicker Twin 在 Windows 上通过 BLE 连接。构建环境与使用说明�
 
 ## 协议与文档
 
-UART0 与 BLE 共用同一套文本指令集 **Picker Command Set**（`!` 控制、`#` 查询 / 配置、`>` 运动），由同一条容量 16 条的命令队列串行执行；UART0 同时承载单字母底层调参指令。
+UART0 与 BLE 共用同一套文本指令集 [**Gripper Command**](docs/gripper-protocol.md)（`!` 控制、`#` 查询 / 配置、`>` 运动），由同一条容量 16 条的命令队列串行执行；UART0 同时承载单字母底层调参指令。
 CAN 是独立的二进制帧协议。协议文档统一收在 [`docs/`](docs/README.md)。
 
 | 接口 | 传输 | 文档 |
@@ -124,11 +124,11 @@ CAN 是独立的二进制帧协议。协议文档统一收在 [`docs/`](docs/REA
 
 CAN 帧协议沿用 [Dummy-Robot](https://github.com/peng-zhihui/Dummy-Robot) 机械臂的 CAN 总线协议。
 
-BLE 广播名为 `EasyPicker-<MAC 后 3 字节>`，连接后默认锁定，需发送 `!UNLOCK <pin>` 解锁（6 位 PIN 打印在 UART0 启动日志中）；UART0 始终处于解锁状态。
+BLE 广播名为 `EasyPicker-<MAC 后 3 字节>`，连接后默认锁定，需发送 `!UNLOCK <pin>` 解锁（6 位 PIN 打印在 UART0/USB 启动日志中）。
 
 ## 固件架构
 
-固件运行在 ESP32-S3（ESP-IDF + FreeRTOS）上，共 7 个任务：`foc` 独占 core1 跑三环（约 4 kHz），core0 承载 `uart`、`nimble_host`、`command`、`picker`、`led`、`bletx` 六个任务。UART0 与 BLE 共用 Picker Command Set，经容量 16 条的命令队列串行执行；CAN 使用独立的 TWAI 帧协议，由 `picker` 任务每 10 ms 轮询后直接调用同一个 `picker_gripper` 状态机，不经过命令队列。
+固件运行在 ESP32-S3（ESP-IDF + FreeRTOS）上，共 7 个任务：`foc` 独占 core1 跑三环（4 kHz），core0 承载 `uart`、`nimble_host`、`command`、`picker`、`led`、`bletx` 六个任务。UART0 与 BLE 共用 Gripper Command，经容量 16 条的命令队列串行执行；CAN 使用独立的 TWAI 帧协议，由 `picker` 任务每 10 ms 轮询后直接调用同一个 `picker_gripper` 状态机，不经过命令队列。
 
 两幅图中浅蓝框为 FreeRTOS 任务，灰色圆柱为队列，绿色框为共享的夹爪状态机，白框为处理阶段或外设接口，虚线为应答 / 状态回传。
 
@@ -136,7 +136,7 @@ BLE 广播名为 `EasyPicker-<MAC 后 3 字节>`，连接后默认锁定，需�
 
 ```mermaid
 flowchart TB
-    subgraph PCS["输入 · Picker Command Set"]
+    subgraph PCS["输入 · Gripper Command"]
         UART["UART0 串口<br/>115200 8N1"]
         BLE["BLE 无线<br/>GATT 写入"]
     end
@@ -215,7 +215,7 @@ flowchart TB
 
     PICKER["picker 任务<br/>10 ms 周期（100 Hz）<br/>采样 · 步进状态机 · CAN · 组帧"]
     GRIPPER["夹爪状态机<br/>自检 · 标定 · 开合<br/>保压 · 故障"]
-    FOC["foc 任务<br/>约 4 kHz<br/>电流环 · 速度环 · 位置环"]
+    FOC["foc 任务<br/>4 kHz<br/>电流环 · 速度环 · 位置环"]
     MOTOR["电机 · 编码器 · 相电流采样"]
 
     CANOUT["CAN 应答 / 状态事件（0x33）"]
@@ -259,7 +259,7 @@ flowchart TB
 
 灯语由业务状态自动驱动：上电暖白扫环、三项自检青绿递进、就绪绿色呼吸、运动中蓝色弧光（弧长即开度）、夹持橙色双脉冲、故障红色方波、阻塞红色闪码（欠压 / 过温 / 驱动 / 编码器分别为 1–4 下）、主动停止白灯低亮、未标定品红心跳；`#LED r g b` 可切入手动色，`#LED 0` 归还自动。
 
-`foc` 任务用 `esp_timer` 截止时间定节拍，而不是 `vTaskDelay`；实际环路频率由 `LowsideCurrentSense` 在下一个 MCPWM full 事件上阻塞等待决定，约 4 kHz（编码器 SPI 53 µs、低边电流采样约 105 µs、FOC 运算约 38 µs）。
+`foc` 任务用 `esp_timer` 截止时间定节拍，而不是 `vTaskDelay`；实际环路频率由 `LowsideCurrentSense` 在下一个 MCPWM full 事件上阻塞等待决定，为 4 kHz（编码器 SPI 53 µs、低边电流采样约 105 µs、FOC 运算约 38 µs）。
 
 ## 实测性能
 

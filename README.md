@@ -5,7 +5,7 @@
 <h1 align="center">EasyPicker</h1>
 
 <p align="center">
-A single-axis BLDC picker built on ESP32-S3: FOC firmware, a 3D digital-twin desktop app, power board design, and 3D structure files.
+A single-axis BLDC picker built on ESP32-S3: MCU firmware, a 3D digital-twin desktop app, power board design, and 3D structure files.
 </p>
 
 <p align="center">
@@ -49,12 +49,13 @@ and a miniature linear guide. This repository contains the ESP32-S3 firmware (ES
 [`espressif/esp_simplefoc`](https://components.espressif.com/components/espressif/esp_simplefoc)),
 the EasyPicker Twin desktop app, and the hardware and mechanical design files.
 
-- **FOC drive** — MP6540GU three-phase power stage with closed-loop current (iq/id), velocity
-  and position control.
+- **FOC drive** — MP6540GU three-phase power stage (30 V / 3 A max) with closed-loop current
+  (iq/id), velocity and position control.
 - **14-bit absolute angle** — MT6816 magnetic encoder over SPI, with parity checking.
 - **Picker control** — homing and travel calibration, open/close with force control, contact
   detection, holding and status telemetry.
-- **Control interfaces** — UART0 and BLE (PIN-locked) share one text command set (`!` `#` `>`);
+- **Control interfaces** — UART0 and BLE (PIN-locked) share one text command set,
+  [**Gripper Command**](docs/gripper-protocol.md) (`!` `#` `>`);
   CAN (TWAI, 1 Mbit/s) uses its own frame protocol, the same CAN bus protocol as the
   [Dummy-Robot](https://github.com/peng-zhihui/Dummy-Robot) arm.
 - **On-board feedback** — 24-LED RGB ring, QMI8658 IMU, bus voltage and temperature monitoring.
@@ -86,7 +87,7 @@ the EasyPicker Twin desktop app, and the hardware and mechanical design files.
 | Bus voltage / NTC | IO8 / IO10 | ADC |
 | Node ID DIP switches | IO40 / IO41 / IO42 | node = DIP value + 1 |
 
-2808 motor: 7 pole pairs, 24 V nominal supply (motion is enabled above 17 V), 1.0 A current limit.
+**Motor:** currently the 2808, 7 pole pairs, 24 V nominal supply, 1.0 A current limit.
 
 ## Getting started
 
@@ -98,12 +99,13 @@ Requirements: ESP-IDF 5.4.1 and an ESP32-S3 with 16 MB flash and 8 MB octal PSRA
 cd firmware
 idf.py set-target esp32s3     # first time only
 idf.py build
-idf.py -p PORT flash          # ROM bootloader on the USB Serial/JTAG port
+idf.py -p PORT flash          # flash over the USB port (USB Serial/JTAG)
 ```
 
-The console is on **UART0** (TX IO43 / RX IO44) at 115200 8N1, a separate port from the
-flashing port. Type `h` for the tuning command list. `sdkconfig.defaults` sets 16 MB flash, octal PSRAM at 80 MHz and a
-1 kHz FreeRTOS tick; after moving the project directory, run `idf.py fullclean` once.
+Firmware is flashed over the USB port. The console is on **UART0** (TX IO43 / RX IO44) at
+115200 8N1; type `h` for the tuning command list. `sdkconfig.defaults` sets 16 MB flash,
+octal PSRAM at 80 MHz and a 1 kHz FreeRTOS tick; after moving the project directory, run
+`idf.py fullclean` once.
 
 First run over UART0:
 
@@ -122,7 +124,7 @@ EasyPicker Twin connects over BLE on Windows. Build requirements and usage are i
 
 ## Protocols and documentation
 
-UART0 and BLE share one text command set, the **Picker Command Set** (`!` control, `#` query / configuration, `>` motion), serialized through one command queue of 16 slots; UART0 also carries single-letter tuning commands.
+UART0 and BLE share one text command set, the **Gripper Command** (`!` control, `#` query / configuration, `>` motion), serialized through one command queue of 16 slots; UART0 also carries single-letter tuning commands.
 CAN is a binary frame protocol separate from the text set. Protocol references are in Chinese
 under [`docs/`](docs/README.md).
 
@@ -136,11 +138,11 @@ The CAN frame protocol follows the CAN bus protocol of the
 [Dummy-Robot](https://github.com/peng-zhihui/Dummy-Robot) arm.
 
 BLE advertises as `EasyPicker-<3-byte MAC suffix>` and is locked by default; send
-`!UNLOCK <pin>` with the 6-digit PIN printed in the UART0 boot log. UART0 is always unlocked.
+`!UNLOCK <pin>` with the 6-digit PIN printed in the UART0/USB boot log.
 
 ## Firmware design
 
-The firmware runs on the ESP32-S3 with ESP-IDF and FreeRTOS in seven tasks: `foc` owns core 1 and runs the three loops at ~4 kHz, while core 0 hosts `uart`, `nimble_host`, `command`, `picker`, `led` and `bletx`. UART0 and BLE use the Picker Command Set through one command queue of 16 slots; CAN uses its own TWAI frame protocol (Dummy-Robot) and is polled by the `picker` task every 10 ms and passed straight to the same `picker_gripper` state machine, bypassing the command queue.
+The firmware runs on the ESP32-S3 with ESP-IDF and FreeRTOS in seven tasks: `foc` owns core 1 and runs the three loops at 4 kHz, while core 0 hosts `uart`, `nimble_host`, `command`, `picker`, `led` and `bletx`. UART0 and BLE use the Gripper Command through one command queue of 16 slots; CAN uses its own TWAI frame protocol (Dummy-Robot) and is polled by the `picker` task every 10 ms and passed straight to the same `picker_gripper` state machine, bypassing the command queue.
 
 In both diagrams, light-blue boxes are FreeRTOS tasks, grey cylinders are queues, the green box is the shared picker state machine, white boxes are processing stages or interfaces, and dashed arrows are replies or status feedback.
 
@@ -148,7 +150,7 @@ In both diagrams, light-blue boxes are FreeRTOS tasks, grey cylinders are queues
 
 ```mermaid
 flowchart TB
-    subgraph PCS["Input · Picker Command Set"]
+    subgraph PCS["Input · Gripper Command"]
         UART["UART0 serial<br/>115200 8N1"]
         BLE["BLE radio<br/>GATT write"]
     end
@@ -229,7 +231,7 @@ flowchart TB
 
     PICKER["picker task<br/>10 ms period (100 Hz)<br/>sampling · state machine · CAN · framing"]
     GRIPPER["Picker state machine<br/>self-test · calibration · open/close<br/>hold · fault"]
-    FOC["foc task<br/>~4 kHz<br/>current · velocity · position loops"]
+    FOC["foc task<br/>4 kHz<br/>current · velocity · position loops"]
     MOTOR["Motor · encoder · phase current sensing"]
 
     CANOUT["CAN replies / status events (0x33)"]
@@ -277,7 +279,7 @@ or blink codes for blocked reasons, dim white standby, and a magenta heartbeat w
 `#LED r g b` overrides with a manual colour; `#LED 0` returns to auto.
 
 The `foc` task is paced by `esp_timer` deadlines rather than `vTaskDelay`. Actual loop rate
-follows `LowsideCurrentSense`, which blocks on the next MCPWM full event: ~4 kHz (encoder SPI
+follows `LowsideCurrentSense`, which blocks on the next MCPWM full event: 4 kHz (encoder SPI
 53 µs, low-side current sense ~105 µs, FOC math ~38 µs).
 
 ## Measured performance
