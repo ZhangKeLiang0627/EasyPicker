@@ -192,6 +192,20 @@
               <input id="pin-input" type="password" inputmode="numeric" maxlength="6" placeholder="6 位 PIN" autocomplete="off" spellcheck="false" />
               <button id="btn-unlock" class="btn primary small">解锁</button>
               <button id="btn-lock" class="btn ghost small hidden">锁定</button>
+              <span id="pin-help-wrap" class="pin-help-wrap">
+                <button id="btn-pin-help" type="button" class="pin-help" aria-label="如何获取 PIN" aria-describedby="pin-tip">?</button>
+                <span id="pin-tip" class="pin-tip" role="tooltip">
+                  <span class="pin-tip-head">
+                    <span class="pin-tip-title"><i></i>PIN 从哪来</span>
+                    <span class="pin-tip-tag">6 位数字</span>
+                  </span>
+                  <ul class="pin-tip-list">
+                    <li>设备启动时打印在启动日志：<code>BLE PIN 123456</code></li>
+                    <li><b>UART0 / USB</b> 串口均可查看</li>
+                    <li>每次 BLE 重连自动重新锁定，需重新输入</li>
+                  </ul>
+                </span>
+              </span>
               <span id="lock-msg" class="lock-msg"></span>
             </div>
             <div class="ctl-grid">

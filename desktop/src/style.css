@@ -660,6 +660,119 @@ body.resizing-row, body.resizing-row * { cursor: row-resize !important; }
 .lock-msg.warn { color: var(--warn2-ink); }
 .lock-msg.err { color: var(--red-ink); }
 
+.pin-help-wrap { position: relative; display: inline-flex; flex: none; }
+.pin-help {
+  width: 22px; height: 22px; padding: 0; border-radius: 50%;
+  display: inline-flex; align-items: center; justify-content: center;
+  border: 1px solid var(--line-strong);
+  background: var(--btn-bg);
+  color: var(--muted);
+  font-family: inherit; font-size: 12px; font-weight: 700; line-height: 1;
+  cursor: help;
+  transition: background .15s, border-color .15s, color .15s, box-shadow .15s;
+}
+.pin-help:hover,
+.pin-help:focus-visible {
+  background: var(--amber-soft);
+  border-color: var(--amber-line);
+  color: var(--amber-ink);
+  box-shadow: 0 0 0 3px var(--amber-ring);
+  outline: none;
+}
+.pin-tip {
+  position: absolute;
+  top: calc(100% + 10px);
+  left: 50%;
+  width: 274px;
+  padding: 10px 12px 11px;
+  border-radius: 10px;
+  background: #18222f;
+  border: 1px solid var(--line-hover);
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.5), 0 2px 6px rgba(0, 0, 0, 0.35);
+  color: var(--text-strong);
+  z-index: 20;
+  opacity: 0;
+  visibility: hidden;
+  transform: translateX(-50%) translateY(-4px);
+  transition: opacity .15s ease, transform .15s ease, visibility .15s;
+  pointer-events: none;
+}
+.pin-help-wrap:hover .pin-tip,
+.pin-help:focus-visible + .pin-tip {
+  opacity: 1;
+  visibility: visible;
+  transform: translateX(-50%) translateY(0);
+}
+.pin-help-wrap.flip-up .pin-tip {
+  top: auto;
+  bottom: calc(100% + 10px);
+  transform: translateX(-50%) translateY(4px);
+}
+.pin-help-wrap.flip-up:hover .pin-tip,
+.pin-help-wrap.flip-up .pin-help:focus-visible + .pin-tip {
+  transform: translateX(-50%) translateY(0);
+}
+.pin-help-wrap.flip-up .pin-tip::before {
+  top: auto; bottom: -5px;
+  border-left: none; border-top: none;
+  border-right: 1px solid var(--line-hover);
+  border-bottom: 1px solid var(--line-hover);
+}
+.pin-tip::before {
+  content: "";
+  position: absolute;
+  top: -5px; left: 50%;
+  width: 9px; height: 9px;
+  margin-left: -4.5px;
+  background: #18222f;
+  border-left: 1px solid var(--line-hover);
+  border-top: 1px solid var(--line-hover);
+  transform: rotate(45deg);
+}
+:root[data-theme="light"] .pin-tip {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.14);
+  box-shadow: 0 12px 30px rgba(15, 23, 42, 0.16), 0 2px 6px rgba(15, 23, 42, 0.08);
+  color: #334155;
+}
+:root[data-theme="light"] .pin-tip::before {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.14);
+}
+.pin-tip-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 7px; }
+.pin-tip-title {
+  display: inline-flex; align-items: center; gap: 6px;
+  font-size: 11px; font-weight: 700; letter-spacing: .6px;
+  color: var(--amber-ink);
+}
+:root[data-theme="light"] .pin-tip-title { color: #b45309; }
+.pin-tip-title i {
+  display: inline-block; width: 5px; height: 5px; border-radius: 50%;
+  background: var(--amber);
+  box-shadow: 0 0 0 3px var(--amber-soft);
+}
+.pin-tip-tag {
+  font-size: 9.5px; letter-spacing: .4px; padding: 1px 6px; border-radius: 999px;
+  color: var(--muted); background: var(--tag-bg); border: 1px solid var(--line);
+}
+.pin-tip-list { display: flex; flex-direction: column; gap: 5px; margin: 0; padding: 0; list-style: none; }
+.pin-tip-list li {
+  position: relative; padding-left: 11px;
+  font-size: 10.8px; line-height: 1.55; color: var(--text-strong);
+}
+:root[data-theme="light"] .pin-tip-list li { color: #475569; }
+.pin-tip-list li::before {
+  content: ""; position: absolute; left: 0; top: 6px;
+  width: 4px; height: 4px; border-radius: 1px; background: var(--dim);
+}
+.pin-tip-list b { color: var(--text); font-weight: 650; }
+:root[data-theme="light"] .pin-tip-list b { color: #0f172a; }
+.pin-tip code {
+  font-family: var(--mono); font-size: 10px; padding: 1px 5px; border-radius: 4px;
+  background: var(--code-bg); color: var(--amber-ink); letter-spacing: .2px;
+}
+:root[data-theme="light"] .pin-tip code { color: #b45309; }
+
 .ctl-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px; margin-bottom: 8px; }
 .ctl-grid .btn { padding: 8px 6px; font-size: 12px; }
 .motion-row { display: grid; grid-template-columns: 1fr 1fr 1fr auto; gap: 6px; align-items: end; margin-bottom: 8px; }

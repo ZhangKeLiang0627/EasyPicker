@@ -113,6 +113,9 @@ const el = {
   pinInput: $<HTMLInputElement>("pin-input"),
   btnUnlock: $<HTMLButtonElement>("btn-unlock"),
   btnLock: $<HTMLButtonElement>("btn-lock"),
+  pinHelpWrap: $<HTMLSpanElement>("pin-help-wrap"),
+  btnPinHelp: $<HTMLButtonElement>("btn-pin-help"),
+  pinTip: $<HTMLSpanElement>("pin-tip"),
   lockMsg: $<HTMLSpanElement>("lock-msg"),
   ctrlNote: $<HTMLDivElement>("ctrl-note"),
   log: $<HTMLDivElement>("log"),
@@ -666,7 +669,7 @@ function lockMessage(): string {
   if (!lock.locked) return "本次连接内有效，断开后自动重新锁定";
   if (lock.lockoutUntil > Date.now()) return `约 ${Math.ceil((lock.lockoutUntil - Date.now()) / 1000)} s 后可重试`;
   if (lock.message) return lock.message;
-  return "PIN 见串口启动日志";
+  return "";
 }
 
 function updateLockUI(): void {
@@ -680,6 +683,7 @@ function updateLockUI(): void {
   el.pinInput.classList.toggle("hidden", !lock.locked);
   el.btnUnlock.classList.toggle("hidden", !lock.locked);
   el.btnLock.classList.toggle("hidden", lock.locked);
+  el.pinHelpWrap.classList.toggle("hidden", !lock.locked);
   el.pinInput.disabled = !connected;
   el.btnUnlock.disabled = !connected || lockedOut;
   el.btnLock.disabled = !connected;
@@ -984,7 +988,7 @@ function updateControlState(): void {
     const outMs = lock.lockoutUntil - Date.now();
     note = outMs > 0
       ? `PIN 连续错误：通道临时锁定，约 ${Math.ceil(outMs / 1000)} s 后可重试。`
-      : "BLE 通道已锁定：输入 6 位 PIN 解锁后才能控制（PIN 见串口启动日志）；!STOP 始终可用。";
+      : "BLE 通道已锁定：输入 6 位 PIN 解锁后才能控制（PIN 见 UART0/USB 启动日志）；!STOP 始终可用。";
     cls = "warn";
   } else if (!status) {
     note = "已连接，等待遥测帧…";
@@ -1861,6 +1865,19 @@ async function boot(): Promise<void> {
   });
   el.btnUnlock.addEventListener("click", () => submitUnlock());
   el.btnLock.addEventListener("click", () => void sendCmd("!LOCK"));
+
+  const placePinTip = (): void => {
+    const panel = el.pinHelpWrap.closest<HTMLElement>(".panel");
+    if (!panel) return;
+    const panelRect = panel.getBoundingClientRect();
+    const btnRect = el.btnPinHelp.getBoundingClientRect();
+    const need = el.pinTip.offsetHeight + 14;
+    const fitsBelow = panelRect.bottom - btnRect.bottom >= need;
+    const fitsAbove = btnRect.top - panelRect.top >= need;
+    el.pinHelpWrap.classList.toggle("flip-up", !fitsBelow && fitsAbove);
+  };
+  el.pinHelpWrap.addEventListener("mouseenter", placePinTip);
+  el.btnPinHelp.addEventListener("focus", placePinTip);
   el.lockChip.addEventListener("click", () => {
     const panel = document.querySelector<HTMLElement>(".panel");
     panel?.scrollTo({ top: panel.scrollHeight, behavior: "smooth" });
