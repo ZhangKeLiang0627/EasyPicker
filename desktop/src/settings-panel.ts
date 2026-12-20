@@ -297,6 +297,9 @@ export function initSettingsPanel(deps: SettingsPanelDeps): SettingsPanel {
     customBtn.textContent = "自定义…";
     customBtn.addEventListener("click", () => {
       skinNative.value = settings.skinColors[part].toLowerCase();
+      const rect = customBtn.getBoundingClientRect();
+      skinNative.style.left = `${Math.round(rect.right + 8)}px`;
+      skinNative.style.top = `${Math.round(rect.bottom - 1)}px`;
       skinNative.click();
     });
     foot.append(hexEl, customBtn);
