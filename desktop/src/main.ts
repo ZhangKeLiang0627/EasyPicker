@@ -19,6 +19,7 @@ import {
 import { StripChart } from "./chart";
 import { createTwin, type Twin, type TwinViewPreset } from "./twin";
 import { REPLAY_SPEEDS, initSettings, onSettingsChange, resolveTheme, settings, updateSettings, type Settings } from "./settings";
+import { applyDomI18n, onLocaleChange, resolveLocale, setLocale, t } from "./i18n";
 import { DeviceStore } from "./device-config";
 import { initSettingsPanel, type ExportResult, type SettingsPanel } from "./settings-panel";
 import {
@@ -299,7 +300,7 @@ function applyVisualSettings(): void {
 }
 
 function updateChartTitle(): void {
-  el.chartTitle.textContent = `${settings.chartWindowSec} s 曲线`;
+  el.chartTitle.textContent = t("chart.title", { sec: settings.chartWindowSec });
 }
 
 function updateReplayDirHint(): void {
@@ -325,19 +326,19 @@ function renderQuickCommands(): void {
     run.type = "button";
     run.className = "quick-run";
     run.textContent = command;
-    run.title = `发送 ${command}`;
+    run.title = t("log.quickRunTitle", { cmd: command });
     run.addEventListener("click", () => void sendCmd(command));
     const del = document.createElement("button");
     del.type = "button";
     del.className = "quick-del";
     del.textContent = "×";
-    del.title = `删除快捷指令 ${command}`;
-    del.setAttribute("aria-label", `删除快捷指令 ${command}`);
+    del.title = t("log.quickDelTitle", { cmd: command });
+    del.setAttribute("aria-label", t("log.quickDelTitle", { cmd: command }));
     del.addEventListener("click", () => {
       quickCommands = quickCommands.filter((item) => item !== command);
       saveQuickCommands(quickCommands);
       renderQuickCommands();
-      toast(`已删除快捷指令：${command}`);
+      toast(t("toast.quickDeleted", { cmd: command }));
     });
     chip.append(run, del);
     el.quickList.appendChild(chip);
@@ -390,16 +391,16 @@ async function saveExportFile(filename: string, content: string, mime: string): 
 }
 
 async function exportCurveCsv(): Promise<ExportResult> {
-  if (!chart || chart.sampleCount() === 0) return { ok: false, message: "当前窗口没有曲线数据" };
+  if (!chart || chart.sampleCount() === 0) return { ok: false, message: t("toast.curveEmpty") };
   const filename = `curve-${isoStamp()}.csv`;
   const points = chart.sampleCount();
   try {
     const saved = await saveExportFile(filename, chart.exportCsv(), "text/csv;charset=utf-8");
-    logLine("sys", `曲线已导出（${points} 点）→ ${saved}`);
-    toast(`已导出：${saved}`);
-    return { ok: true, message: `已导出 ${filename}` };
+    logLine("sys", t("log.curveExported", { points, path: saved }));
+    toast(t("toast.exported", { path: saved }));
+    return { ok: true, message: t("toast.exportedFile", { name: filename }) };
   } catch (error) {
-    const message = `导出失败：${String(error)}`;
+    const message = t("toast.exportFailed", { error: String(error) });
     logLine("err", message);
     return { ok: false, message };
   }
@@ -407,7 +408,7 @@ async function exportCurveCsv(): Promise<ExportResult> {
 
 async function exportLogFile(): Promise<ExportResult> {
   const rows = [...el.log.querySelectorAll<HTMLElement>(".log-line")];
-  if (rows.length === 0) return { ok: false, message: "当前没有日志可导出" };
+  if (rows.length === 0) return { ok: false, message: t("toast.logEmpty") };
   const lines = rows.map((row) => {
     const ts = Number(row.dataset.ts ?? 0) || Date.now();
     const kind = row.dataset.kind ?? "sys";
@@ -415,15 +416,16 @@ async function exportLogFile(): Promise<ExportResult> {
     const text = row.querySelector(".text")?.textContent ?? "";
     return `${fullTime(ts)} ${arrow} ${text}`;
   });
-  const content = `# EasyPicker Twin 日志\n# 导出时间 ${fullTime(Date.now())} · ${lines.length} 行\n\n${lines.join("\n")}\n`;
+  const header = t("export.logHeader", { time: fullTime(Date.now()), count: lines.length });
+  const content = `${header}\n\n${lines.join("\n")}\n`;
   const filename = `log-${isoStamp()}.txt`;
   try {
     const saved = await saveExportFile(filename, content, "text/plain;charset=utf-8");
-    logLine("sys", `日志已导出（${lines.length} 行）→ ${saved}`);
-    toast(`已导出：${saved}`);
-    return { ok: true, message: `已导出 ${filename}` };
+    logLine("sys", t("log.logExported", { count: lines.length, path: saved }));
+    toast(t("toast.exported", { path: saved }));
+    return { ok: true, message: t("toast.exportedFile", { name: filename }) };
   } catch (error) {
-    const message = `导出失败：${String(error)}`;
+    const message = t("toast.exportFailed", { error: String(error) });
     logLine("err", message);
     return { ok: false, message };
   }
@@ -438,25 +440,25 @@ function isoStamp(d = new Date()): string {
 function updateRecLabel(): void {
   if (!recordLines) return;
   const sec = Math.floor((Date.now() - recordStart) / 1000);
-  el.recLabel.textContent = `录制 ${pad2(Math.floor(sec / 60))}:${pad2(sec % 60)}`;
+  el.recLabel.textContent = t("topbar.recordActive", { time: `${pad2(Math.floor(sec / 60))}:${pad2(sec % 60)}` });
 }
 
 function toggleRecord(): void {
   if (replay) {
-    toast("回放中不可录制");
+    toast(t("toast.noRecordDuringReplay"));
     return;
   }
   if (!link.connected) {
-    toast("请先连接设备");
+    toast(t("toast.connectFirst"));
     return;
   }
   if (!recordLines) {
     recordLines = [];
     recordStart = Date.now();
     el.btnRecord.classList.add("recording");
-    el.recLabel.textContent = "录制 00:00";
+    el.recLabel.textContent = t("topbar.recordActive", { time: "00:00" });
     recordTimer = window.setInterval(updateRecLabel, 500);
-    logLine("sys", "开始录制 → JSONL");
+    logLine("sys", t("log.recordStarted"));
   } else {
     void stopRecord(true);
   }
@@ -471,9 +473,9 @@ async function stopRecord(save: boolean): Promise<void> {
     recordTimer = null;
   }
   el.btnRecord.classList.remove("recording");
-  el.recLabel.textContent = "录制";
+  el.recLabel.textContent = t("topbar.record");
   if (!save || lines.length === 0) {
-    logLine("sys", "录制已取消");
+    logLine("sys", t("log.recordCancelled"));
     return;
   }
   const content = lines.map((l) => JSON.stringify(l)).join("\n") + "\n";
@@ -481,8 +483,8 @@ async function stopRecord(save: boolean): Promise<void> {
   try {
     if (bridge.isTauri) {
       const savedPath = await bridge.saveRecording(filename, content, settings.exportDir);
-      logLine("sys", `录制已保存（${lines.length} 行）→ ${savedPath}`);
-      toast(`已保存：${savedPath}`);
+      logLine("sys", t("log.recordSaved", { count: lines.length, path: savedPath }));
+      toast(t("toast.savedPath", { path: savedPath }));
     } else {
       const url = URL.createObjectURL(new Blob([content], { type: "application/x-ndjson" }));
       const a = document.createElement("a");
@@ -490,10 +492,10 @@ async function stopRecord(save: boolean): Promise<void> {
       a.download = filename;
       a.click();
       URL.revokeObjectURL(url);
-      logLine("sys", `录制已导出 ${filename}（${lines.length} 行）`);
+      logLine("sys", t("log.recordExported", { name: filename, count: lines.length }));
     }
   } catch (e) {
-    logLine("err", `保存录制失败：${String(e)}`);
+    logLine("err", t("log.recordSaveFailed", { error: String(e) }));
   }
 }
 
@@ -585,7 +587,7 @@ function applyStatus(frame: StatusFrame): void {
   el.stTemp.textContent = frame.tempC.toFixed(1);
   el.attFlags.textContent = flagsTag(frame.flags);
   el.vpState.textContent = stateName.toUpperCase();
-  el.vpOpen.textContent = `开度 ${frame.opening.toFixed(1)}%`;
+  el.vpOpen.textContent = t("viewport.opening", { value: frame.opening.toFixed(1) });
 }
 
 function quatFromAttitude(frame: { roll: number; pitch: number; yaw: number }): Quaternion {
@@ -666,8 +668,8 @@ function setLocked(value: boolean): void {
 
 function lockMessage(): string {
   if (!link.connected || replay) return "";
-  if (!lock.locked) return "本次连接内有效，断开后自动重新锁定";
-  if (lock.lockoutUntil > Date.now()) return `约 ${Math.ceil((lock.lockoutUntil - Date.now()) / 1000)} s 后可重试`;
+  if (!lock.locked) return t("lock.validThisConnection");
+  if (lock.lockoutUntil > Date.now()) return t("lock.retryIn", { sec: Math.ceil((lock.lockoutUntil - Date.now()) / 1000) });
   if (lock.message) return lock.message;
   return "";
 }
@@ -676,9 +678,9 @@ function updateLockUI(): void {
   const connected = link.connected && !replay;
   if (lock.lockoutUntil !== 0 && lock.lockoutUntil <= Date.now()) lock.lockoutUntil = 0;
   const lockedOut = lock.locked && lock.lockoutUntil > Date.now();
-  el.lockBadge.textContent = lock.locked ? "已锁定" : "已解锁";
+  el.lockBadge.textContent = t(lock.locked ? "lock.locked" : "lock.unlocked");
   el.lockBadge.className = `lock-badge ${lock.locked ? "locked" : "open"}`;
-  el.lockChip.textContent = lock.locked ? "已锁定" : "已解锁";
+  el.lockChip.textContent = t(lock.locked ? "lock.locked" : "lock.unlocked");
   el.lockChip.className = `lock-chip ${lock.locked ? "locked" : "open"}${connected ? "" : " offline"}${replay ? " hidden" : ""}`;
   el.pinInput.classList.toggle("hidden", !lock.locked);
   el.btnUnlock.classList.toggle("hidden", !lock.locked);
@@ -696,15 +698,15 @@ function handleReplyLine(line: string): void {
   device.handleReply(line);
   if (line === "ok unlocked") {
     setLocked(false);
-    logLine("sys", "BLE 通道已解锁（本次连接内有效）");
+    logLine("sys", t("log.unlocked"));
     if (settings.autoStream && (telemetry.sync?.streamHz ?? -1) !== settings.streamHz) {
       void sendCmd(`#STREAM ${settings.streamHz}`, false);
     }
   } else if (line === "ok locked") {
     setLocked(true);
-    logLine("sys", "BLE 通道已锁定");
+    logLine("sys", t("log.locked"));
   } else if (line === "error bad pin") {
-    lock.message = "PIN 不正确";
+    lock.message = t("lock.badPin");
     lock.messageKind = "err";
     updateLockUI();
     updateControlState();
@@ -714,7 +716,7 @@ function handleReplyLine(line: string): void {
     updateControlState();
   } else if (line === "error locked") {
     if (!lock.locked) setLocked(true);
-    lock.message = "指令被拒：通道已锁定";
+    lock.message = t("lock.commandRejected");
     lock.messageKind = "err";
     updateLockUI();
     updateControlState();
@@ -730,7 +732,7 @@ function submitUnlock(): void {
   if (lock.lockoutUntil > Date.now()) return;
   const pin = el.pinInput.value.trim();
   if (!/^\d{6}$/.test(pin)) {
-    lock.message = "请输入 6 位数字 PIN";
+    lock.message = t("lock.enterPin");
     lock.messageKind = "err";
     updateLockUI();
     updateControlState();
@@ -772,15 +774,15 @@ function handleBleEvent(event: BleEvent): void {
     const wasActive = markDisconnected();
     if (manualDisconnectFlag) {
       manualDisconnectFlag = false;
-      if (wasActive) logLine("sys", "已断开连接");
+      if (wasActive) logLine("sys", t("log.disconnected"));
       return;
     }
     if (wasActive) {
-      logLine("err", `连接断开${event.message ? `（${event.message}）` : ""}`);
+      logLine("err", event.message ? t("log.connectionLostWith", { detail: event.message }) : t("log.connectionLost"));
       scheduleReconnect();
     }
   } else if (event.kind === "error") {
-    logLine("err", `BLE 错误：${event.message ?? "未知"}`);
+    logLine("err", t("log.bleError", { message: event.message ?? t("common.unknown") }));
   }
 }
 
@@ -808,11 +810,11 @@ function scheduleReconnect(): void {
   cancelReconnect();
   reconnectAttempt += 1;
   if (reconnectAttempt > 10) {
-    logLine("err", "自动重连失败，已停止（可手动连接）");
+    logLine("err", t("log.reconnectGaveUp"));
     reconnectAttempt = 0;
     return;
   }
-  logLine("sys", `自动重连 ${link.address}（第 ${reconnectAttempt} 次）…`);
+  logLine("sys", t("log.reconnecting", { address: link.address, attempt: reconnectAttempt }));
   reconnectTimer = window.setTimeout(() => {
     reconnectTimer = null;
     if (link.address) void connectTo(link.address, link.name, reconnectAttempt > 0);
@@ -825,7 +827,7 @@ async function connectTo(address: string, name: string | undefined, isRetry: boo
   manualDisconnectFlag = false;
   link.connecting = true;
   updateConnUI();
-  logLine("sys", `正在连接 ${name || address} …`);
+  logLine("sys", t("log.connecting", { target: name || address }));
   try {
     const info = await bridge.connect(address);
     resetTelemetryState();
@@ -841,7 +843,7 @@ async function connectTo(address: string, name: string | undefined, isRetry: boo
     } catch {
       /* ignore */
     }
-    logLine("sys", `已连接 ${link.name}（${address}）${info ? ` · ${info}` : ""}`);
+    logLine("sys", `${t("log.connected", { name: link.name, address })}${info ? ` · ${info}` : ""}`);
     updateConnUI();
     // Handshake: identify, status, config snapshot.
     void sendCmd("#INFO", false);
@@ -853,11 +855,11 @@ async function connectTo(address: string, name: string | undefined, isRetry: boo
       if (!link.connected || replay) return;
       if (telemetry.lastSyncTs === 0) {
         if (lock.locked) {
-          logLine("sys", `未收到遥测（通道锁定中：解锁后可发 #STREAM ${settings.streamHz}）`);
+          logLine("sys", t("log.noTelemetryLocked", { hz: settings.streamHz }));
           return;
         }
         if (!settings.autoStream) return;
-        logLine("sys", `未收到遥测，请求 #STREAM ${settings.streamHz}`);
+        logLine("sys", t("log.noTelemetryRequest", { hz: settings.streamHz }));
         void sendCmd(`#STREAM ${settings.streamHz}`, false);
       }
     }, 1600);
@@ -865,8 +867,8 @@ async function connectTo(address: string, name: string | undefined, isRetry: boo
     link.connected = false;
     link.connecting = false;
     const message = typeof e === "string" ? e : String(e);
-    logLine("err", `连接失败：${message}`);
-    if (!isRetry) toast(`连接失败：${message}`);
+    logLine("err", t("log.connectFailed", { message }));
+    if (!isRetry) toast(t("log.connectFailed", { message }));
     updateConnUI();
     if (isRetry) scheduleReconnect();
   }
@@ -879,12 +881,12 @@ async function manualDisconnect(): Promise<void> {
   try {
     await bridge.disconnect();
   } catch (e) {
-    logLine("err", `断开失败：${String(e)}`);
+    logLine("err", t("log.disconnectFailed", { error: String(e) }));
   }
   const was = markDisconnected();
   if (was && manualDisconnectFlag) {
     manualDisconnectFlag = false;
-    logLine("sys", "已断开连接");
+    logLine("sys", t("log.disconnected"));
   }
   updateConnUI();
 }
@@ -893,11 +895,11 @@ async function sendCmd(raw: string, recordHistory = true): Promise<void> {
   const text = raw.trim();
   if (!text) return;
   if (replay) {
-    toast("回放模式下不可发送");
+    toast(t("toast.noSendDuringReplay"));
     return;
   }
   if (!link.connected) {
-    toast("未连接设备");
+    toast(t("toast.notConnected"));
     return;
   }
   // Never echo the PIN into the visible log or the JSONL recording.
@@ -911,7 +913,7 @@ async function sendCmd(raw: string, recordHistory = true): Promise<void> {
   try {
     await bridge.write(text);
   } catch (e) {
-    logLine("err", `发送失败：${String(e)}`);
+    logLine("err", t("log.sendFailed", { error: String(e) }));
   }
 }
 
@@ -939,20 +941,37 @@ function updateConnUI(): void {
   else if (link.connecting) el.connDot.classList.add("busy");
 
   if (link.connected) {
-    el.connName.textContent = link.name || link.address || "已连接";
+    el.connName.textContent = link.name || link.address || t("topbar.connected");
     el.connSub.textContent = `${link.address ?? ""}${link.rssi !== null ? ` · RSSI ${link.rssi} dBm` : ""}`;
-    el.btnConnect.textContent = "断开连接";
+    el.btnConnect.textContent = t("topbar.disconnect");
   } else if (link.connecting) {
-    el.connName.textContent = "连接中…";
+    el.connName.textContent = t("topbar.connecting");
     el.connSub.textContent = link.address ?? "—";
-    el.btnConnect.textContent = "连接中…";
+    el.btnConnect.textContent = t("topbar.connecting");
   } else {
-    el.connName.textContent = "未连接";
-    el.connSub.textContent = bridge.isTauri ? "点击「连接设备」扫描 EasyPicker-*" : "浏览器预览模式（BLE 不可用）";
-    el.btnConnect.textContent = "连接设备";
+    el.connName.textContent = t("topbar.disconnected");
+    el.connSub.textContent = t(bridge.isTauri ? "topbar.connHintTauri" : "topbar.connHintBrowser");
+    el.btnConnect.textContent = t("topbar.connect");
   }
   el.btnConnect.disabled = link.connecting;
   updateLockUI();
+}
+
+function syncPlayButton(): void {
+  el.btnPlay.textContent = t(replay ? "topbar.stopReplay" : "topbar.replay");
+}
+
+function refreshDynamicText(): void {
+  updateChartTitle();
+  updateReplayDirHint();
+  renderQuickCommands();
+  updateConnUI();
+  updateLockUI();
+  updateControlState();
+  updateReplayToggle();
+  syncPlayButton();
+  if (recordLines) updateRecLabel();
+  el.chartRange.textContent = "";
 }
 
 function updateControlState(): void {
@@ -976,43 +995,42 @@ function updateControlState(): void {
   el.cmd.disabled = !link.connected || !!replay;
   el.btnSend.disabled = !link.connected || !!replay;
   updateQuickDisabled();
-  el.ctrlMode.textContent = replay ? "回放" : "BLE 实时";
+  el.ctrlMode.textContent = t(replay ? "control.modeReplay" : "control.modeLive");
 
   let note = "";
   let cls = "";
   if (replay) {
-    note = "回放模式：离线复现，控制已禁用。";
+    note = t("control.note.replay");
   } else if (!link.connected) {
-    note = "未连接：点击左上「连接设备」扫描 EasyPicker-*。";
+    note = t("control.note.disconnected");
   } else if (locked) {
     const outMs = lock.lockoutUntil - Date.now();
-    note = outMs > 0
-      ? `PIN 连续错误：通道临时锁定，约 ${Math.ceil(outMs / 1000)} s 后可重试。`
-      : "BLE 通道已锁定：输入 6 位 PIN 解锁后才能控制（PIN 见 UART0/USB 启动日志）；!STOP 始终可用。";
+    note = outMs > 0 ? t("control.note.lockedOut", { sec: Math.ceil(outMs / 1000) }) : t("control.note.locked");
     cls = "warn";
   } else if (!status) {
-    note = "已连接，等待遥测帧…";
+    note = t("control.note.waiting");
     cls = "warn";
   } else if (faulted) {
-    note = `故障态：${FAULT_NAMES[status.fault] ?? "0x" + status.fault.toString(16)}。先 !STOP 再 !START 清除。`;
+    note = t("control.note.fault", { name: FAULT_NAMES[status.fault] ?? "0x" + status.fault.toString(16) });
     cls = "err";
   } else if (moving) {
-    note = "运动中：等待本次运动完成（或 !STOP 中止）。";
+    note = t("control.note.moving");
     cls = "warn";
   } else if (block !== 0) {
-    note = `阻塞：${BLOCK_NAMES[block] ?? block}。${block === 5 ? "需先执行 !FOC / !CAL 完成标定。" : ""}`;
+    const blockName = BLOCK_NAMES[block] ?? String(block);
+    note = block === 5 ? t("control.note.blockedNotCal", { name: blockName }) : t("control.note.blocked", { name: blockName });
     cls = "warn";
   } else if (busLow) {
-    note = "母线 < 10 V：!FOC / !CAL 已置灰（运动需 ≥ 17 V）。";
+    note = t("control.note.busLow");
     cls = "warn";
   } else if (!calibrated) {
-    note = "未完全标定：先执行 !FOC / !CAL。";
+    note = t("control.note.notCalibrated");
     cls = "warn";
   } else if (bridgeOff) {
-    note = "驱动桥已断开：先发送 !START 使能后再控制。";
+    note = t("control.note.bridgeOff");
     cls = "warn";
   } else {
-    note = `就绪 · 遥测 ${telemetry.sync?.streamHz ?? "—"} Hz · 母线 ${status.busV.toFixed(1)} V`;
+    note = t("control.note.ready", { hz: telemetry.sync?.streamHz ?? "—", bus: status.busV.toFixed(1) });
   }
   el.ctrlNote.textContent = note;
   el.ctrlNote.className = `ctrl-note ${cls}`;
@@ -1028,7 +1046,7 @@ function tick(): void {
     const statusStale = telemetry.lastStatusTs === 0 || now - telemetry.lastStatusTs > 300;
     const syncStale = telemetry.lastSyncTs !== 0 && now - telemetry.lastSyncTs > 2000;
     staleNow = statusStale || syncStale;
-    if (staleNow) badge = telemetry.lastStatusTs === 0 ? "等待遥测数据…" : "遥测中断 · 画面冻结";
+    if (staleNow) badge = t(telemetry.lastStatusTs === 0 ? "stale.waiting" : "stale.frozen");
   } else {
     staleNow = true;
   }
@@ -1044,10 +1062,10 @@ function tick(): void {
   }
   const ranges = chart?.ranges();
   if (ranges) {
-    const parts: string[] = ["满量程"];
-    if (ranges.open) parts.push("开度 100%");
-    if (ranges.force) parts.push(`力 0–${ranges.forceN} N`);
-    if (ranges.current) parts.push(`电流 ±${ranges.currentMa} mA`);
+    const parts: string[] = [t("chart.range.full")];
+    if (ranges.open) parts.push(t("chart.range.open"));
+    if (ranges.force) parts.push(t("chart.range.force", { max: ranges.forceN }));
+    if (ranges.current) parts.push(t("chart.range.current", { max: ranges.currentMa }));
     const text = parts.join(" · ");
     if (el.chartRange.textContent !== text) el.chartRange.textContent = text;
   }
@@ -1120,8 +1138,9 @@ function updateReplayToggle(): void {
   const paused = replay?.paused ?? false;
   el.rpIconPause.classList.toggle("hidden", paused);
   el.rpIconPlay.classList.toggle("hidden", !paused);
-  el.rpToggle.setAttribute("aria-label", paused ? "继续回放" : "暂停回放");
-  el.rpToggle.title = paused ? "继续回放" : "暂停回放";
+  const toggleLabel = t(paused ? "replay.resume" : "replay.pause");
+  el.rpToggle.setAttribute("aria-label", toggleLabel);
+  el.rpToggle.title = toggleLabel;
 }
 
 function updateReplayStrip(force = false): void {
@@ -1158,12 +1177,12 @@ function scheduleNextReplay(): void {
 
 function startReplay(lines: RecLine[], name: string, speed: number): void {
   if (link.connected) {
-    toast("请先断开 BLE 再回放");
+    toast(t("toast.disconnectBeforeReplay"));
     return;
   }
   stopReplay(false);
   if (lines.length === 0) {
-    toast("文件中没有可回放的数据");
+    toast(t("toast.replayEmpty"));
     return;
   }
   resetTelemetryState();
@@ -1180,19 +1199,19 @@ function startReplay(lines: RecLine[], name: string, speed: number): void {
   };
   el.replayBadge.classList.remove("hidden");
   el.replaySpeed.textContent = `${speed}×`;
-  el.btnPlay.textContent = "停止回放";
+  el.btnPlay.textContent = t("topbar.stopReplay");
   el.btnRecord.disabled = true;
   el.replayStrip.classList.remove("hidden");
   updateReplayToggle();
   syncReplaySpeedUI();
   updateReplayStrip(true);
-  logLine("sys", `开始回放 ${name} · ${lines.length} 行 · ${speed}×`);
+  logLine("sys", t("log.replayStarted", { name, count: lines.length, speed }));
   scheduleNextReplay();
 }
 
 function finishReplay(): void {
   if (!replay) return;
-  logLine("sys", "回放结束");
+  logLine("sys", t("log.replayFinished"));
   stopReplay(false);
 }
 
@@ -1203,10 +1222,10 @@ function stopReplay(showLog: boolean): void {
   replayDragging = false;
   el.replayBadge.classList.add("hidden");
   el.replayStrip.classList.add("hidden");
-  el.btnPlay.textContent = "回放…";
+  el.btnPlay.textContent = t("topbar.replay");
   el.btnRecord.disabled = false;
   if (showLog) {
-    logLine("sys", "已停止回放");
+    logLine("sys", t("log.replayStopped"));
     resetTelemetryState();
   }
   updateConnUI();
@@ -1241,11 +1260,11 @@ function toggleReplayPause(): void {
       clearTimeout(r.timer);
       r.timer = null;
     }
-    logLine("sys", "回放已暂停");
+    logLine("sys", t("log.replayPaused"));
   } else {
     r.paused = false;
     r.startedAt = performance.now() - r.pausedMedia / r.speed;
-    logLine("sys", "回放继续");
+    logLine("sys", t("log.replayResumed"));
     scheduleNextReplay();
   }
   updateReplayToggle();
@@ -1297,24 +1316,32 @@ function seekReplayMedia(mediaMs: number): void {
   r.idx = nextIdx;
   r.pausedMedia = target;
   r.startedAt = performance.now() - (r.paused ? 0 : target / r.speed);
-  logLine("sys", `回放定位至 ${clockText(target)}`);
+  logLine("sys", t("log.replaySeeked", { time: clockText(target) }));
   updateReplayStrip(true);
   if (!r.paused) scheduleNextReplay();
 }
 
 // ---------------------------------------------------------------- dialogs
 
+function emptyDevNode(text: string): HTMLDivElement {
+  const node = document.createElement("div");
+  node.className = "dev-empty";
+  node.textContent = text;
+  return node;
+}
+
 async function runScan(): Promise<void> {
   el.devList.innerHTML = "";
-  el.scanStatus.textContent = "扫描中…（约 4 秒）";
+  el.scanStatus.textContent = t("dialog.connect.scanningNow");
   el.btnRescan.disabled = true;
   try {
     const devices = await bridge.scan();
     renderDevices(devices);
   } catch (e) {
-    el.scanStatus.textContent = `扫描失败：${String(e)}`;
-    logLine("err", `扫描失败：${String(e)}`);
-    el.devList.innerHTML = `<div class="dev-empty">请确认 Windows 蓝牙已开启</div>`;
+    el.scanStatus.textContent = t("dialog.connect.scanFailed", { error: String(e) });
+    logLine("err", t("dialog.connect.scanFailed", { error: String(e) }));
+    el.devList.innerHTML = "";
+    el.devList.appendChild(emptyDevNode(t("dialog.connect.btOff")));
   } finally {
     el.btnRescan.disabled = false;
   }
@@ -1324,11 +1351,11 @@ function renderDevices(devices: DeviceInfo[]): void {
   el.devList.innerHTML = "";
   const sorted = [...devices].sort((a, b) => (b.rssi ?? -127) - (a.rssi ?? -127));
   if (sorted.length === 0) {
-    el.scanStatus.textContent = "未发现 EasyPicker-* 设备（确认板子已上电并广播）";
-    el.devList.innerHTML = `<div class="dev-empty">未发现设备</div>`;
+    el.scanStatus.textContent = t("dialog.connect.noneFound");
+    el.devList.appendChild(emptyDevNode(t("dialog.connect.empty")));
     return;
   }
-  el.scanStatus.textContent = `发现 ${sorted.length} 个设备`;
+  el.scanStatus.textContent = t("dialog.connect.found", { count: sorted.length });
   for (const device of sorted) {
     const item = document.createElement("div");
     item.className = "dev-item";
@@ -1630,9 +1657,12 @@ function dismissBootScreen(): void {
 }
 
 async function boot(): Promise<void> {
+  setLocale(resolveLocale(settings.language));
+  applyDomI18n(document);
   initSettings();
   void bridge.setWindowTheme(resolveTheme()).catch(() => undefined);
   onSettingsChange((changed, themeChanged) => {
+    if (changed.includes("language")) setLocale(resolveLocale(settings.language));
     if (themeChanged) {
       const resolved = resolveTheme();
       chart?.refreshTheme();
@@ -1662,7 +1692,7 @@ async function boot(): Promise<void> {
     chart.setWindow(settings.chartWindowSec);
     updateChartTitle();
   } catch (e) {
-    logLine("err", `曲线初始化失败：${String(e)}`);
+    logLine("err", t("log.chartInitFailed", { error: String(e) }));
   }
   try {
     twin = await createTwin(el.twinHost, {
@@ -1683,9 +1713,9 @@ async function boot(): Promise<void> {
     twin.setSkin(settings.skinColors);
     el.twinLoading.classList.add("hidden");
   } catch (e) {
-    el.twinLoading.textContent = `3D 模型加载失败：${String(e)}`;
+    el.twinLoading.textContent = t("viewport.modelLoadFailed", { error: String(e) });
     el.twinLoading.classList.add("error");
-    logLine("err", `3D 模型加载失败：${String(e)}`);
+    logLine("err", t("viewport.modelLoadFailed", { error: String(e) }));
   }
   resetTelemetryState();
   updateConnUI();
@@ -1735,13 +1765,13 @@ async function boot(): Promise<void> {
       } catch {
         /* ignore */
       }
-      toast("已忘记上次设备");
+      toast(t("toast.forgotDevice"));
       settingsPanel?.syncSettingsUI();
     },
     exportLog: () => exportLogFile(),
     exportCurveCsv: () => exportCurveCsv(),
     canPickExportDir: bridge.isTauri,
-    pickExportDir: (current) => bridge.pickDirectory("选择导出路径", current),
+    pickExportDir: (current) => bridge.pickDirectory(t("dialog.pickExportDir"), current),
     showTwinPreview: (active) => setTwinPreview(active),
     toast,
     confirm: (title, text, onOk) => confirmDialog(title, text, onOk),
@@ -1759,6 +1789,14 @@ async function boot(): Promise<void> {
   renderQuickCommands();
   applyLogSettings();
   applyVisualSettings();
+  onLocaleChange(() => {
+    applyDomI18n(document);
+    refreshDynamicText();
+    settingsPanel?.refreshLanguage();
+  });
+  window.addEventListener("languagechange", () => {
+    if (settings.language === "system") setLocale(resolveLocale("system"));
+  });
   (window as unknown as Record<string, unknown>).__appDebug = {
     get chart() {
       return chart;
@@ -1772,9 +1810,9 @@ async function boot(): Promise<void> {
   setInterval(tick, 100);
   dismissBootScreen();
 
-  logLine("sys", "EasyPicker Twin v0.1.0 就绪 · 协议 proto=1");
+  logLine("sys", t("log.ready"));
   if (!bridge.isTauri) {
-    logLine("sys", "当前为浏览器预览模式：BLE / 保存录制不可用。");
+    logLine("sys", t("log.browserPreview"));
   }
 
   await bridge.onEvent(handleBleEvent);
@@ -1837,15 +1875,15 @@ async function boot(): Promise<void> {
   el.btnQuickAdd.addEventListener("click", () => {
     const result = addQuickCommand(quickCommands, el.cmd.value);
     if (!result.added) {
-      if (result.reason === "empty") toast("先在输入框输入指令");
-      else if (result.reason === "duplicate") toast("该指令已在快捷指令中");
-      else if (result.reason === "full") toast(`快捷指令最多 ${QUICK_MAX} 条`);
+      if (result.reason === "empty") toast(t("toast.quickEmpty"));
+      else if (result.reason === "duplicate") toast(t("toast.quickDuplicate"));
+      else if (result.reason === "full") toast(t("toast.quickFull", { max: QUICK_MAX }));
       return;
     }
     quickCommands = result.list;
     saveQuickCommands(quickCommands);
     renderQuickCommands();
-    toast(`已收藏：${el.cmd.value.trim()}`);
+    toast(t("toast.favorited", { cmd: el.cmd.value.trim() }));
   });
 
   el.pinInput.addEventListener("input", () => {
@@ -1892,7 +1930,7 @@ async function boot(): Promise<void> {
   el.btnMove.addEventListener("click", () => {
     const pos = Number(el.mvPos.value);
     if (!Number.isFinite(pos)) {
-      toast("请输入目标开度 %");
+      toast(t("toast.needTarget"));
       return;
     }
     const parts: string[] = [String(Math.max(0, Math.min(100, pos)))];
@@ -1904,24 +1942,16 @@ async function boot(): Promise<void> {
     void sendCmd(`>${parts.join(",")}`);
   });
   el.btnFoc.addEventListener("click", () => {
-    confirmDialog(
-      "重跑电角度零点 !FOC",
-      "夹爪电机将上电并扫过电角度（约 1–2 秒），请保持手部与异物远离夹爪。完成后驱动桥保持断开，需再发 !START。确认执行？",
-      () => void sendCmd("!FOC"),
-    );
+    confirmDialog(t("dialog.foc.title"), t("dialog.foc.text"), () => void sendCmd("!FOC"));
   });
   el.btnCal.addEventListener("click", () => {
-    confirmDialog(
-      "行程标定 !CAL",
-      "夹爪将先电角度扫掠，再向闭合端与张开端双向回零（全程约数秒，力度 0.45 A / 0.8 rad/s）。请确保行程内无遮挡。确认执行？",
-      () => void sendCmd("!CAL"),
-    );
+    confirmDialog(t("dialog.cal.title"), t("dialog.cal.text"), () => void sendCmd("!CAL"));
   });
 
   el.btnRef.addEventListener("click", () => {
     refQuat = null;
     twin?.setReference();
-    logLine("sys", "参考姿态已更新（相对倾角归零）");
+    logLine("sys", t("log.refUpdated"));
   });
   for (const btn of viewButtons) {
     btn.addEventListener("click", () => {
@@ -1978,7 +2008,7 @@ async function boot(): Promise<void> {
       return;
     }
     pendingReplay = null;
-    el.replayFileName.textContent = "未选择文件";
+    el.replayFileName.textContent = t("dialog.replay.noFile");
     el.replaySpeedSel.value = String(settings.replaySpeed);
     el.replayStart.disabled = true;
     el.dlgReplay.showModal();
@@ -1991,10 +2021,10 @@ async function boot(): Promise<void> {
       const text = await file.text();
       const lines = parseRecFile(text);
       pendingReplay = { lines, name: file.name };
-      el.replayFileName.textContent = `${file.name} · ${lines.length} 行`;
+      el.replayFileName.textContent = t("dialog.replay.fileInfo", { name: file.name, count: lines.length });
       el.replayStart.disabled = lines.length === 0;
     } catch (e) {
-      el.replayFileName.textContent = `读取失败：${String(e)}`;
+      el.replayFileName.textContent = t("dialog.replay.readFailed", { error: String(e) });
       el.replayStart.disabled = true;
     }
     el.fileReplay.value = "";
@@ -2027,7 +2057,7 @@ async function boot(): Promise<void> {
       const saved = JSON.parse(savedRaw) as { address?: string; name?: string; rssi?: number | null };
       if (saved.address) {
         link.rssi = saved.rssi ?? null;
-        logLine("sys", `尝试自动连接上次设备 ${saved.name ?? saved.address} …`);
+        logLine("sys", t("log.autoConnectLast", { device: saved.name ?? saved.address ?? "" }));
         void connectTo(saved.address, saved.name, false);
       }
     }

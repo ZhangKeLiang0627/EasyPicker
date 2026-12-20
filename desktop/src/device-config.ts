@@ -1,6 +1,8 @@
 // Device-side gripper parameters: #CONFIG snapshot, #PARAM drafts, #SAVE / #RESET,
 // immediate LED parameters and #STREAM frequency.
 
+import { t, type MessageKey } from "./i18n";
+
 export type ParamKey =
   | "force"
   | "speed"
@@ -18,11 +20,13 @@ export type ParamKey =
   | "stream"
   | "node";
 
+export type DeviceGroup = "motion" | "torque" | "led" | "comm";
+
 export interface ParamSpec {
   key: ParamKey;
-  group: string;
-  label: string;
-  desc: string;
+  group: DeviceGroup;
+  labelKey: MessageKey;
+  descKey: MessageKey;
   unit: string;
   digits: number;
   kind: "number" | "seg" | "toggle";
@@ -34,24 +38,24 @@ export interface ParamSpec {
   immediate?: boolean;
 }
 
-export const DEVICE_GROUPS = ["运动与夹持", "力矩与机械", "灯环", "通信"] as const;
+export const DEVICE_GROUPS: DeviceGroup[] = ["motion", "torque", "led", "comm"];
 
 export const PARAM_SPECS: ParamSpec[] = [
-  { key: "force", group: "运动与夹持", label: "默认力度", desc: "无参运动与 #GRIP 的力度", unit: "A", digits: 2, kind: "number", min: 0.05, maxKey: "maxcur", step: 0.05 },
-  { key: "speed", group: "运动与夹持", label: "默认速度", desc: "最大角速度的百分比", unit: "%", digits: 0, kind: "number", min: 5, max: 100, step: 5 },
-  { key: "maxcur", group: "运动与夹持", label: "电流上限", desc: "驱动限流上限", unit: "A", digits: 2, kind: "number", min: 0.05, max: 1, step: 0.05 },
-  { key: "stall", group: "运动与夹持", label: "力度下限", desc: "低于此值自动抬升", unit: "A", digits: 2, kind: "number", min: 0.02, maxKey: "maxcur", step: 0.02 },
-  { key: "hold", group: "运动与夹持", label: "保持力度比例", desc: "保持期占夹持力度的比例", unit: "×", digits: 2, kind: "number", min: 0.2, max: 1, step: 0.05 },
-  { key: "kt", group: "力矩与机械", label: "力矩常数", desc: "电机力矩常数 kt", unit: "N·m/A", digits: 3, kind: "number", min: 0.001, max: 1, step: 0.001 },
-  { key: "radius", group: "力矩与机械", label: "节圆半径", desc: "齿轮节圆半径，力换算用", unit: "mm", digits: 1, kind: "number", min: 0.5, max: 50, step: 0.5 },
-  { key: "backlash", group: "力矩与机械", label: "背隙补偿", desc: "换向背隙补偿角", unit: "°", digits: 1, kind: "number", min: 0, max: 20, step: 0.5 },
-  { key: "polar", group: "力矩与机械", label: "张开端极性", desc: "修改会使标定失效，需重跑 !CAL", unit: "", digits: 0, kind: "seg", options: [-1, 1] },
-  { key: "led", group: "灯环", label: "峰值亮度", desc: "自动动效的亮度上限", unit: "", digits: 0, kind: "number", min: 0, max: 255, step: 5, immediate: true },
-  { key: "ledma", group: "灯环", label: "电流预算", desc: "0 表示不限制", unit: "mA", digits: 0, kind: "number", min: 0, max: 5000, step: 100, immediate: true },
-  { key: "ledoff", group: "灯环", label: "零点偏移", desc: "环形灯序号偏移，模 24", unit: "", digits: 0, kind: "number", min: 0, max: 23, step: 1, immediate: true },
-  { key: "ledrev", group: "灯环", label: "方向反转", desc: "反转灯带序号方向", unit: "", digits: 0, kind: "toggle", immediate: true },
-  { key: "stream", group: "通信", label: "遥测频率", desc: "0 停发，5–50 Hz", unit: "Hz", digits: 0, kind: "number", min: 0, max: 50, step: 5 },
-  { key: "node", group: "通信", label: "CAN 节点号", desc: "仅改配置字段，不重启 CAN", unit: "", digits: 0, kind: "number", min: 1, max: 15, step: 1 },
+  { key: "force", group: "motion", labelKey: "device.param.force.label", descKey: "device.param.force.desc", unit: "A", digits: 2, kind: "number", min: 0.05, maxKey: "maxcur", step: 0.05 },
+  { key: "speed", group: "motion", labelKey: "device.param.speed.label", descKey: "device.param.speed.desc", unit: "%", digits: 0, kind: "number", min: 5, max: 100, step: 5 },
+  { key: "maxcur", group: "motion", labelKey: "device.param.maxcur.label", descKey: "device.param.maxcur.desc", unit: "A", digits: 2, kind: "number", min: 0.05, max: 1, step: 0.05 },
+  { key: "stall", group: "motion", labelKey: "device.param.stall.label", descKey: "device.param.stall.desc", unit: "A", digits: 2, kind: "number", min: 0.02, maxKey: "maxcur", step: 0.02 },
+  { key: "hold", group: "motion", labelKey: "device.param.hold.label", descKey: "device.param.hold.desc", unit: "×", digits: 2, kind: "number", min: 0.2, max: 1, step: 0.05 },
+  { key: "kt", group: "torque", labelKey: "device.param.kt.label", descKey: "device.param.kt.desc", unit: "N·m/A", digits: 3, kind: "number", min: 0.001, max: 1, step: 0.001 },
+  { key: "radius", group: "torque", labelKey: "device.param.radius.label", descKey: "device.param.radius.desc", unit: "mm", digits: 1, kind: "number", min: 0.5, max: 50, step: 0.5 },
+  { key: "backlash", group: "torque", labelKey: "device.param.backlash.label", descKey: "device.param.backlash.desc", unit: "°", digits: 1, kind: "number", min: 0, max: 20, step: 0.5 },
+  { key: "polar", group: "torque", labelKey: "device.param.polar.label", descKey: "device.param.polar.desc", unit: "", digits: 0, kind: "seg", options: [-1, 1] },
+  { key: "led", group: "led", labelKey: "device.param.led.label", descKey: "device.param.led.desc", unit: "", digits: 0, kind: "number", min: 0, max: 255, step: 5, immediate: true },
+  { key: "ledma", group: "led", labelKey: "device.param.ledma.label", descKey: "device.param.ledma.desc", unit: "mA", digits: 0, kind: "number", min: 0, max: 5000, step: 100, immediate: true },
+  { key: "ledoff", group: "led", labelKey: "device.param.ledoff.label", descKey: "device.param.ledoff.desc", unit: "", digits: 0, kind: "number", min: 0, max: 23, step: 1, immediate: true },
+  { key: "ledrev", group: "led", labelKey: "device.param.ledrev.label", descKey: "device.param.ledrev.desc", unit: "", digits: 0, kind: "toggle", immediate: true },
+  { key: "stream", group: "comm", labelKey: "device.param.stream.label", descKey: "device.param.stream.desc", unit: "Hz", digits: 0, kind: "number", min: 0, max: 50, step: 5 },
+  { key: "node", group: "comm", labelKey: "device.param.node.label", descKey: "device.param.node.desc", unit: "", digits: 0, kind: "number", min: 1, max: 15, step: 1 },
 ];
 
 const SPEC_BY_KEY = new Map<ParamKey, ParamSpec>(PARAM_SPECS.map((spec) => [spec.key, spec]));
@@ -214,7 +218,7 @@ export class DeviceStore {
 
   read(): void {
     if (!this.canRead()) return;
-    this.setStatus("读取中…", "");
+    this.setStatus(t("device.status.reading"), "");
     this.deps.send("#CONFIG");
     this.deps.send("#LED");
     this.deps.send("#INFO");
@@ -266,7 +270,7 @@ export class DeviceStore {
       if (key === "stream") this.deps.send(`#STREAM ${commandValue(spec, value)}`);
       else this.deps.send(`#PARAM ${key} ${commandValue(spec, value)}`);
     }
-    this.setStatus(`已发送 ${keys.length} 项修改…`, "");
+    this.setStatus(t("device.status.applying", { count: keys.length }), "");
     this.emit();
   }
 
@@ -275,11 +279,7 @@ export class DeviceStore {
     const polar = this.draft.get("polar");
     const basePolar = this.baseOf("polar");
     if (polar !== undefined && basePolar !== null && polar !== basePolar) {
-      this.deps.confirm(
-        "修改张开端极性",
-        "修改 polar 会立即使当前行程标定失效，随后需要重新执行 !CAL 才能运动。确认应用？",
-        () => this.apply(),
-      );
+      this.deps.confirm(t("device.confirm.polarTitle"), t("device.confirm.polarText"), () => this.apply());
       return;
     }
     this.apply();
@@ -287,39 +287,31 @@ export class DeviceStore {
 
   save(): void {
     if (!this.canEdit()) return;
-    this.setStatus("正在保存…", "");
+    this.setStatus(t("device.status.saving"), "");
     this.deps.send("#SAVE");
     this.emit();
   }
 
   requestReset(): void {
     if (!this.canEdit()) return;
-    this.deps.confirm(
-      "恢复设备默认参数",
-      "将恢复夹爪参数的出厂默认值，并清除行程标定（回到未标定阻塞态）。仅修改 RAM，不自动保存；需要重跑 !FOC / !CAL。确认执行？",
-      () => {
-        this.setStatus("正在恢复默认…", "");
-        this.deps.send("#RESET");
-        this.emit();
-      },
-    );
+    this.deps.confirm(t("device.confirm.resetTitle"), t("device.confirm.resetText"), () => {
+      this.setStatus(t("device.status.resetting"), "");
+      this.deps.send("#RESET");
+      this.emit();
+    });
   }
 
   restartCan(): void {
     if (!this.canEdit()) return;
     const node = this.baseOf("node");
     if (node === null || node < 1 || node > 15) {
-      this.setStatus("节点号需在 1–15", "err");
+      this.setStatus(t("device.err.nodeRange"), "err");
       this.emit();
       return;
     }
-    this.deps.confirm(
-      "重启 CAN",
-      `将把 TWAI 节点号切换为 ${node} 并立即重启 CAN。确认执行？`,
-      () => {
-        this.deps.send(`#CAN ${node}`);
-      },
-    );
+    this.deps.confirm(t("device.confirm.canTitle"), t("device.confirm.canText", { node }), () => {
+      this.deps.send(`#CAN ${node}`);
+    });
   }
 
   handleReply(line: string): void {
@@ -335,7 +327,7 @@ export class DeviceStore {
       }
       this.draft.clear();
       this.waiting.clear();
-      this.setStatus("已读取设备参数", "ok");
+      this.setStatus(t("device.status.read"), "ok");
       this.emit();
       return;
     }
@@ -383,27 +375,28 @@ export class DeviceStore {
       }
       if (wait !== undefined) {
         const shown = formatParam(spec, value);
-        this.setStatus(`已应用 ${spec.label} = ${shown}${spec.unit && spec.unit !== "×" ? ` ${spec.unit}` : ""}`, "ok");
+        const unit = spec.unit && spec.unit !== "×" ? ` ${spec.unit}` : "";
+        this.setStatus(t("device.status.applied", { name: t(spec.labelKey), value: shown, unit }), "ok");
       }
       this.emit();
       return;
     }
 
     if (line === "Saved ok") {
-      this.setStatus("已保存到设备（NVS）", "ok");
+      this.setStatus(t("device.status.saved"), "ok");
       this.emit();
       return;
     }
 
     if (line === "Reset ok") {
       this.refreshAfterReset();
-      this.setStatus("已恢复设备默认参数", "ok");
+      this.setStatus(t("device.status.reset"), "ok");
       this.emit();
       return;
     }
 
     if (line === "ok can restarted") {
-      this.setStatus("CAN 已按新节点号重启", "ok");
+      this.setStatus(t("device.status.canRestarted"), "ok");
       this.emit();
       return;
     }
@@ -414,14 +407,14 @@ export class DeviceStore {
 
     if (line.startsWith("error ")) {
       this.waiting.clear();
-      if (line === "error unknown param") this.setStatus("设备不接受该参数或数值", "err");
-      else if (line === "error param needs value") this.setStatus("参数缺少数值", "err");
-      else if (line === "error save failed") this.setStatus("保存失败", "err");
-      else if (line === "error stream range") this.setStatus("频率需为 0，或 5–50 Hz", "err");
-      else if (line === "error node out of range") this.setStatus("节点号需在 1–15", "err");
-      else if (line === "error locked") this.setStatus("通道已锁定，解锁后才能修改", "warn");
-      else if (line === "error locked out") this.setStatus("PIN 连续错误，稍后重试", "warn");
-      else if (line === "error busy rate limit") this.setStatus("操作过快，稍后再试", "warn");
+      if (line === "error unknown param") this.setStatus(t("device.err.unknownParam"), "err");
+      else if (line === "error param needs value") this.setStatus(t("device.err.needsValue"), "err");
+      else if (line === "error save failed") this.setStatus(t("device.err.saveFailed"), "err");
+      else if (line === "error stream range") this.setStatus(t("device.err.streamRange"), "err");
+      else if (line === "error node out of range") this.setStatus(t("device.err.nodeRange"), "err");
+      else if (line === "error locked") this.setStatus(t("device.err.locked"), "warn");
+      else if (line === "error locked out") this.setStatus(t("device.err.lockedOut"), "warn");
+      else if (line === "error busy rate limit") this.setStatus(t("device.err.rateLimit"), "warn");
       else this.setStatus(line, "err");
       this.emit();
     }
@@ -442,7 +435,7 @@ export class DeviceStore {
     for (const [key, entry] of this.waiting) {
       if (now - entry.at > WAIT_TIMEOUT_MS) {
         this.waiting.delete(key);
-        this.setStatus(`未收到 ${specOf(key).label} 的回复`, "err");
+        this.setStatus(t("device.err.timeout", { name: t(specOf(key).labelKey) }), "err");
         changed = true;
       }
     }

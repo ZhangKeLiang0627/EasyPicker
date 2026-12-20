@@ -1,5 +1,7 @@
 // Local preferences for the desktop host (persisted in localStorage).
 
+import type { LanguagePref } from "./i18n";
+
 export type ThemePref = "system" | "light" | "dark";
 export type ResolvedTheme = "light" | "dark";
 
@@ -8,7 +10,6 @@ export type SkinColors = Record<SkinPart, string>;
 
 export interface SkinPreset {
   id: string;
-  name: string;
   colors: SkinColors;
 }
 
@@ -23,12 +24,12 @@ export const DEFAULT_SKIN_COLORS: SkinColors = {
 };
 
 export const SKIN_PRESETS: SkinPreset[] = [
-  { id: "factory", name: "原厂橙", colors: { gripL: "#FA8524", gripR: "#FA8524", body: "#4C525C", gear: "#CC9E3D", ring: "#4A5260" } },
-  { id: "glacier", name: "极地冰川", colors: { gripL: "#A9DCFF", gripR: "#A9DCFF", body: "#8FA6BC", gear: "#D7E8F7", ring: "#5C7A93" } },
-  { id: "aurora", name: "极光青", colors: { gripL: "#2EE6C8", gripR: "#2EE6C8", body: "#22454F", gear: "#8DF5E4", ring: "#1F5E66" } },
-  { id: "obsidian", name: "熔岩黑金", colors: { gripL: "#F6B23C", gripR: "#F6B23C", body: "#23262E", gear: "#FFD166", ring: "#3B2E1E" } },
-  { id: "cyber", name: "赛博紫", colors: { gripL: "#B487FF", gripR: "#B487FF", body: "#2C2542", gear: "#FF7AD9", ring: "#4B3C78" } },
-  { id: "coral", name: "珊瑚粉", colors: { gripL: "#FF7E8A", gripR: "#FF7E8A", body: "#4A3B44", gear: "#FFC27A", ring: "#6E4A52" } },
+  { id: "factory", colors: { gripL: "#FA8524", gripR: "#FA8524", body: "#4C525C", gear: "#CC9E3D", ring: "#4A5260" } },
+  { id: "glacier", colors: { gripL: "#A9DCFF", gripR: "#A9DCFF", body: "#8FA6BC", gear: "#D7E8F7", ring: "#5C7A93" } },
+  { id: "aurora", colors: { gripL: "#2EE6C8", gripR: "#2EE6C8", body: "#22454F", gear: "#8DF5E4", ring: "#1F5E66" } },
+  { id: "obsidian", colors: { gripL: "#F6B23C", gripR: "#F6B23C", body: "#23262E", gear: "#FFD166", ring: "#3B2E1E" } },
+  { id: "cyber", colors: { gripL: "#B487FF", gripR: "#B487FF", body: "#2C2542", gear: "#FF7AD9", ring: "#4B3C78" } },
+  { id: "coral", colors: { gripL: "#FF7E8A", gripR: "#FF7E8A", body: "#4A3B44", gear: "#FFC27A", ring: "#6E4A52" } },
 ];
 
 export const SKIN_SWATCHES = [
@@ -60,6 +61,7 @@ function loadSkinColors(raw: unknown): SkinColors {
 
 export interface Settings {
   theme: ThemePref;
+  language: LanguagePref;
   skinColors: SkinColors;
   skinGripLinked: boolean;
   logMaxLines: number;
@@ -90,6 +92,7 @@ export const CHART_WINDOW_CHOICES = [15, 30, 60, 120];
 
 export const DEFAULT_SETTINGS: Settings = {
   theme: "system",
+  language: "system",
   skinColors: cloneSkinColors(DEFAULT_SKIN_COLORS),
   skinGripLinked: true,
   logMaxLines: 420,
@@ -137,6 +140,7 @@ function loadSettings(): Settings {
     if (raw) {
       const saved = JSON.parse(raw) as Partial<Record<keyof Settings, unknown>>;
       if (saved.theme === "system" || saved.theme === "light" || saved.theme === "dark") result.theme = saved.theme;
+      if (saved.language === "system" || saved.language === "zh" || saved.language === "en") result.language = saved.language;
       result.skinColors = loadSkinColors(saved.skinColors);
       if (typeof saved.skinGripLinked === "boolean") result.skinGripLinked = saved.skinGripLinked;
       if (typeof saved.logMaxLines === "number" && LOG_LINE_CHOICES.includes(saved.logMaxLines)) result.logMaxLines = saved.logMaxLines;

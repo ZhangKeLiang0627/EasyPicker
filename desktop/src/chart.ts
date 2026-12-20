@@ -1,3 +1,5 @@
+import { t } from "./i18n";
+
 // Rolling strip chart: opening %, force N, current mA. The visible time span
 // is configurable (default 60 s); every series is normalised to its own
 // full-scale so a lift stays legible:
@@ -204,7 +206,7 @@ export class StripChart {
   }
 
   exportCsv(): string {
-    const rows = ["时间,相对当前(s),开度(%),夹持力(N),电流(mA)"];
+    const rows = [t("export.csvHeader")];
     const last = this.samples[this.samples.length - 1];
     if (!last) return "\uFEFF" + rows.join("\r\n") + "\r\n";
     for (const s of this.samples) {
@@ -460,9 +462,9 @@ export class StripChart {
       const offsetSec = (nearest.t - last.t) / 1000;
       const header = offsetSec === 0 ? "now" : `${offsetSec.toFixed(1)} s`;
       const lines: { color: string; text: string }[] = [];
-      if (this.visible.open) lines.push({ color: colors.open, text: `开度 ${nearest.opening.toFixed(1)} %` });
-      if (this.visible.force) lines.push({ color: colors.force, text: `力 ${nearest.force.toFixed(2)} N` });
-      if (this.visible.current) lines.push({ color: colors.current, text: `电流 ${signedInt(nearest.currentMa)} mA` });
+      if (this.visible.open) lines.push({ color: colors.open, text: t("chart.tip.open", { value: nearest.opening.toFixed(1) }) });
+      if (this.visible.force) lines.push({ color: colors.force, text: t("chart.tip.force", { value: nearest.force.toFixed(2) }) });
+      if (this.visible.current) lines.push({ color: colors.current, text: t("chart.tip.current", { value: signedInt(nearest.currentMa) }) });
 
       ctx.font = "600 10px Consolas, monospace";
       let boxW = ctx.measureText(header).width;

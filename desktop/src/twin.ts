@@ -4,6 +4,7 @@ import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
+import { t, type MessageKey } from "./i18n";
 import type { LedFrame, StatusFrame } from "./proto";
 import { DEFAULT_SKIN_COLORS, type SkinColors, type SkinPart } from "./settings";
 
@@ -30,12 +31,12 @@ const VIEW_POSITIONS: Record<TwinViewPreset, THREE.Vector3> = {
   top: new THREE.Vector3(0, 370, 0.01),
 };
 
-const PART_LABELS: Record<string, string> = {
-  body: "机身主体",
-  gripL: "左夹爪",
-  gripR: "右夹爪",
-  gear: "驱动齿轮",
-  ring: "灯环扩散罩",
+const PART_LABEL_KEYS: Record<string, MessageKey> = {
+  body: "skin.part.body.name",
+  gripL: "skin.part.gripL.name",
+  gripR: "skin.part.gripR.name",
+  gear: "skin.part.gear.name",
+  ring: "skin.part.ring.name",
 };
 
 // Sensor frame -> model frame: sensor X -> model X, sensor Y -> model Z, sensor Z -> model -Y.
@@ -198,7 +199,7 @@ export async function createTwin(container: HTMLElement, options: TwinOptions = 
   function partKeyOf(object: THREE.Object3D | null): SkinPart | null {
     let current: THREE.Object3D | null = object;
     while (current && current !== gltf.scene) {
-      if (PART_LABELS[current.name]) return current.name as SkinPart;
+      if (PART_LABEL_KEYS[current.name]) return current.name as SkinPart;
       current = current.parent;
     }
     return null;
@@ -245,7 +246,8 @@ export async function createTwin(container: HTMLElement, options: TwinOptions = 
     if (stamp - lastHoverCheck < 40) return;
     lastHoverCheck = stamp;
     const part = pickPartAt(event.clientX, event.clientY);
-    options.onHoverPart?.(part ? PART_LABELS[part] ?? null : null, event.clientX, event.clientY);
+    const labelKey = part ? PART_LABEL_KEYS[part] : undefined;
+    options.onHoverPart?.(labelKey ? t(labelKey) : null, event.clientX, event.clientY);
   });
 
   // RGB-Ring shell: frosted diffuser band around the 24 LEDs; LED colours come
