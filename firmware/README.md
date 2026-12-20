@@ -9,7 +9,7 @@ table, gains, measurements, limits and serial commands are in the
 | Path | Purpose |
 | --- | --- |
 | `main/main.cpp` | driver / motor / sensor setup, FOC task, serial commands |
-| `main/mt6816_sensor.*` | MT6816 14-bit encoder as a SimpleFOC `Sensor` |
+| `components/picker_encoder/` | MT6816 14-bit encoder as a SimpleFOC `Sensor` |
 | `main/idf_component.yml` | `espressif/esp_simplefoc` 1.4.2 |
 | `sdkconfig.defaults` | target, flash, PSRAM, 1 kHz tick, watchdog |
 | `CMakeLists.txt` | project entry |

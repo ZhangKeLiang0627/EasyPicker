@@ -17,7 +17,7 @@
 #include "nvs.h"
 #include "nvs_flash.h"
 
-#include "mt6816_sensor.h"
+#include "picker_encoder.h"
 #include "current_sense/LowsideCurrentSense.h"
 
 #include "picker_gripper.h"
@@ -141,7 +141,7 @@ namespace
 
     BLDCDriver3PWM driver(kPinPwmA, kPinPwmB, kPinPwmC, kPinNSleep);
     BLDCMotor motor(kPolePairs);
-    MT6816Sensor encoder(kPinEncSck, kPinEncMiso, kPinEncMosi, kPinEncCs);
+    picker::encoder::Mt6816Sensor encoder(kPinEncSck, kPinEncMiso, kPinEncMosi, kPinEncCs);
     LowsideCurrentSense currentSense(kCurrentSenseMvPerAmp, kPinCurrentA, kPinCurrentB);
 
     volatile float targetValue = kTargetRevPerSec * 6.2831853f;
