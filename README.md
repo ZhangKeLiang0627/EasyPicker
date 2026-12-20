@@ -1,11 +1,11 @@
 <p align="center">
-<img src="https://capsule-render.vercel.app/api?type=waving&color=0:00C6FF,100:0072FF&height=200&section=header&text=EasyPicker&fontSize=64&fontColor=FFFFFF&animation=fadeIn&desc=ESP-IDF%20%7C%20ESP32-S3&descAlignY=72&descSize=18" />
+<img src="https://capsule-render.vercel.app/api?type=waving&color=0:00C6FF,100:0072FF&height=200&section=header&text=EasyPicker&fontSize=64&fontColor=FFFFFF&animation=fadeIn" />
 </p>
 
 <h1 align="center">EasyPicker</h1>
 
 <p align="center">
-A single-axis BLDC picker controller on ESP32-S3: 14-bit magnetic encoder, integrated three-phase power stage, closed-loop current / velocity / position control.
+A single-axis BLDC gripper controller on ESP32-S3: FOC firmware, a 3D digital-twin desktop app, and hardware design files.
 </p>
 
 <p align="center">
@@ -24,146 +24,144 @@ A single-axis BLDC picker controller on ESP32-S3: 14-bit magnetic encoder, integ
 EasyPicker 3D structure: a single BLDC axis driving the rack-and-pinion two-jaw gripper.
 </p>
 
-## What this is
+<p align="center">
+  <a href="images/showcase-device-gripper.jpg"><img src="images/showcase-device-gripper.jpg" width="42%" alt="EasyPicker v1.1 gripper assembly" /></a>
+  &nbsp;
+  <a href="images/showcase-device-prototype.jpg"><img src="images/showcase-device-prototype.jpg" width="42%" alt="EasyPicker v1.1 handheld prototype" /></a>
+  <br />
+  <a href="images/showcase-device-open.jpg"><img src="images/showcase-device-open.jpg" width="42%" alt="EasyPicker v1.1 mounted on an arm, gripper open" /></a>
+  &nbsp;
+  <a href="images/showcase-device-closed.jpg"><img src="images/showcase-device-closed.jpg" width="42%" alt="EasyPicker v1.1 mounted on an arm, gripper closed" /></a>
+</p>
 
-Firmware for a single BLDC axis on an ESP32-S3, built on ESP-IDF 5.4.1 with the official
-[`espressif/esp_simplefoc`](https://components.espressif.com/components/espressif/esp_simplefoc)
-component. The only hand-written driver is the encoder.
+<p align="center">
+  <sub>EasyPicker v1.1 hardware: gripper assembly, handheld prototype, and mounted on an arm with the gripper open and closed.</sub>
+</p>
 
-- **FOC drive** on an MP6540GU three-phase power stage, with real iq/id current control
-- **14-bit absolute angle** from an MT6816 over SPI, with parity checking
-- **Three cascaded loops**: current, velocity, position
-- **On-target diagnostics** over one serial port: live gains and currents, step response,
-  jitter, per-stage timing, an on-chip trace
+<p align="center">
+  Demo videos: <a href="https://www.bilibili.com/video/BV1LLU5zuECw">【EasyPicker】给夹爪添加数字孪生</a> &emsp;|&emsp; <a href="https://www.bilibili.com/video/BV1R4C9ziEQw">【EasyPicker】给大家表演一手夹住AirPodsPro充电仓</a>
+</p>
+
+## Overview
+
+EasyPicker drives a two-jaw gripper with a single 2808 BLDC motor and a rack-and-pinion
+linkage. This repository contains the ESP32-S3 firmware (ESP-IDF 5.4.1 with
+[`espressif/esp_simplefoc`](https://components.espressif.com/components/espressif/esp_simplefoc)),
+the EasyPicker Twin desktop app, and the hardware and mechanical design files.
+
+- **FOC drive** — MP6540GU three-phase power stage with closed-loop current (iq/id), velocity
+  and position control.
+- **14-bit absolute angle** — MT6816 magnetic encoder over SPI, with parity checking.
+- **Gripper control** — homing and travel calibration, open/close with force control, contact
+  detection, holding and status telemetry.
+- **Three control paths** — UART0 console, BLE (PIN-locked) and CAN (TWAI, 1 Mbit/s) share one
+  command set.
+- **On-board feedback** — 24-LED RGB ring, QMI8658 IMU, bus voltage and temperature monitoring.
+- **Desktop companion** — EasyPicker Twin renders the gripper in 3D and provides live
+  telemetry, curves, and session recording / replay.
+
+## Repository layout
+
+| Path | Contents |
+| --- | --- |
+| [`firmware/`](firmware/) | ESP-IDF 5.4.1 application for ESP32-S3 |
+| [`desktop/`](desktop/) | EasyPicker Twin desktop app (Tauri 2, TypeScript, Three.js) |
+| [`hardware/`](hardware/) | PCB projects, Gerbers and 3D views for the v1.1 driver board and RGB Ring |
+| [`structure/`](structure/) | Complete assembly STEP model |
+| [`docs/`](docs/) | Protocol references: serial commands, gripper protocol, CAN |
+| [`scripts/`](scripts/) | Host-side capture, sweep and probing scripts |
 
 ## Hardware
 
 | Signal | Pin | Note |
 | --- | --- | --- |
-| PWMA / B / C | IO17 / 18 / 21 | MP6540GU, MCPWM |
+| PWM A / B / C | IO17 / IO18 / IO21 | MP6540GU, MCPWM |
 | nSLEEP / nFAULT | IO47 / IO48 | |
 | Phase current A / B | IO1 / IO2 | ADC1, low-side shunt, 271.2 mV/A |
-| Encoder CS / SCK / MISO / MOSI | IO38 / 13 / 12 / 11 | MT6816, SPI2, mode 3 |
+| Encoder CS / SCK / MISO / MOSI | IO38 / IO13 / IO12 / IO11 | MT6816, SPI2, mode 3 |
+| CAN TX / RX | IO6 / IO7 | TWAI, 1 Mbit/s |
+| RGB LED data | IO14 | 24-LED ring |
+| IMU SDA / SCL | IO4 / IO5 | QMI8658 |
+| Bus voltage / NTC | IO8 / IO10 | ADC |
+| Node ID DIP switches | IO40 / IO41 / IO42 | node = DIP value + 1 |
 
-7 pole pairs, 12 V supply, 3 V voltage limit, 0.8 A current limit.
+2808 motor: 7 pole pairs, 24 V nominal supply (motion is enabled above 17 V), 1.0 A current limit.
 
-## Build
+## Getting started
+
+### Firmware
+
+Requirements: ESP-IDF 5.4.1 and an ESP32-S3 with 16 MB flash and 8 MB octal PSRAM (N16R8).
 
 ```sh
+cd firmware
 idf.py set-target esp32s3     # first time only
 idf.py build
-idf.py -p COMx flash          # ROM loader answers on USB Serial/JTAG
+idf.py -p PORT flash          # ROM bootloader on the USB Serial/JTAG port
 ```
 
-Console is on **UART0** at 115200, a different port from the flashing one. Type `h` over
-serial for the command list.
+The console is on **UART0** (TX IO43 / RX IO44) at 115200 8N1, a separate port from the
+flashing port. Type `h` for the tuning command list. `sdkconfig.defaults` sets 16 MB flash, octal PSRAM at 80 MHz and a
+1 kHz FreeRTOS tick; after moving the project directory, run `idf.py fullclean` once.
 
-`sdkconfig.defaults` sets the target, 16 MB flash, octal PSRAM at 80 MHz and a 1 kHz FreeRTOS
-tick — the component needs that tick rate or the motor misbehaves. `build/` holds absolute
-paths, so after moving the directory run `idf.py fullclean` once.
+First run over UART0:
 
-## How it runs
+```text
+!CAL        # calibrate electrical zero and travel; keep the gripper clear
+!START      # enable the driver
+>50         # move to 50 % opening
+#STATUS     # state, opening, force, current, temperature, fault
+!STOP       # stop motion and disable the output stage
+```
 
-Two pinned tasks. **`foc`** on core 1 at priority 20 runs `motor.loopFOC()` then
-`motor.move(target)` on a 100 µs period, paced by an `esp_timer` deadline rather than
-`vTaskDelay` so the period does not round up to tick boundaries; it never blocks, which is why
-`CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU1=n`. **`console`** on core 0 parses one-letter
-commands off UART0.
+### Desktop app
 
-Torque control is `foc_current`: the component's `LowsideCurrentSense` runs a real iq/id loop.
-It samples by waiting on the next MCPWM full event — the one instant all three low-side FETs are
-guaranteed on — and that wait is what sets the loop period.
+EasyPicker Twin connects over BLE on Windows. Build requirements and usage are in
+[`desktop/README.md`](desktop/README.md).
 
-| Loop | Values |
+## Protocols and documentation
+
+All interfaces share one command set (`!` control, `#` query / configuration, `>` motion) and
+one serialized command queue. Protocol references are in Chinese under [`docs/`](docs/README.md).
+
+| Interface | Transport | Reference |
+| --- | --- | --- |
+| Tuning console | UART0, single-letter commands | [`docs/serial-commands.md`](docs/serial-commands.md) |
+| Gripper control | UART0 or BLE, `!` `#` `>` prefixes | [`docs/gripper-protocol.md`](docs/gripper-protocol.md) |
+| Fieldbus | CAN (TWAI), 1 Mbit/s, 11-bit IDs | [`docs/can-protocol.md`](docs/can-protocol.md) |
+
+BLE advertises as `EasyPicker-<3-byte MAC suffix>` and is locked by default; send
+`!UNLOCK <pin>` with the 6-digit PIN printed in the UART0 boot log. UART0 is always unlocked.
+
+## Firmware design
+
+- **Tasks** — `foc` is pinned to core 1 at priority 20 and runs `motor.loopFOC()` then
+  `motor.move(target)` on a 100 µs period; `uart` and `picker` run on core 0 for the tuning
+  console and gripper protocol.
+- **Timing** — the FOC loop is paced by `esp_timer` deadlines rather than `vTaskDelay`.
+  `LowsideCurrentSense` blocks on the next MCPWM full event, which fixes the actual loop rate
+  at about 4 kHz (encoder SPI 53 µs, low-side current sense ~105 µs, FOC math ~38 µs).
+- **Torque control** — `foc_current` closes real iq/id current loops with the gains below.
+
+| Loop | Gains |
 | --- | --- |
-| Current (iq/id) | P = 1.0, I = 50, LPF Tf = 1.5 ms |
+| Current (iq / id) | P = 1.0, I = 50, LPF Tf = 1.5 ms |
 | Velocity | P = 0.12, I = 1.0, LPF Tf = 4 ms |
 | Position | P = 15, velocity limit 10 rad/s |
 
-These current values were re-tuned on the 24 V branch with the bare motor shaft (no gripper
-linkage fitted yet) using the `X` step recorder: 10 deg step, 0.4 A cap, 10 rad/s limit gives
-t50 50-65 ms, t90 120-250 ms, 2-7 % overshoot. Re-check and retune with `X` after assembling
-the gripper, since the linkage adds inertia and friction.
+Gains were tuned on the bare motor shaft. After fitting the gripper linkage, re-check the
+response with the `X` step recorder, since the linkage adds inertia and friction.
 
-The current gains are worth a note: the library's own bandwidth formula
-(`P = L·2π·BW`, `I = R·2π·BW`) is unstable on this motor even at 20 Hz, because the sampling
-delay eats the phase margin. Measured parameters are R = 5.563 Ω, L = 1.598 mH, and a stability
-grid found 2.0 / 100 as the usable fast point. Going to 0.2 / 20 gives a quieter hold (0.04°)
-but a 32 ms torque rise instead of 14 ms.
+## Measured performance
 
-## Measured
-
-The loop rate is set by the current-sense wait, not by the 100 µs task period:
-
-| Stage | Cost |
-| --- | --- |
-| Encoder SPI (2 frames at 16 MHz) | 53 µs |
-| Low-side current sense | ~105 µs |
-| Remaining FOC math | ~38 µs |
-
-That lands at **~4 kHz**. With the shipped gains:
+With the gains above:
 
 | Check | Result |
 | --- | --- |
-| Standstill, position hold | 0.20-0.57° peak-to-peak, iq within ±40 mA |
-| Velocity step 1 rev/s | t90 12-13 ms, +71-75 % overshoot |
-| Velocity 0.3 / 1.0 / 2.0 rev/s | ripple 5 / 4 / 3 %, no reversals, no stalls |
+| Standstill position hold | 0.20 - 0.57° peak-to-peak, iq within ±40 mA |
+| Velocity step, 1 rev/s | t90 12 - 13 ms, +71 - 75 % overshoot |
+| Velocity 0.3 / 1.0 / 2.0 rev/s | ripple 5 / 4 / 3 %, no reversals or stalls |
 | Position steps ±30°, +90°, +5° | error ≤ 0.14° |
-
-## Limits
-
-- **The carrier is 20 kHz and `driver.pwm_frequency` is ignored.** The component derives
-  `period_ticks` from the compile-time macro `_PWM_FREQUENCY`, so assigning the member does
-  nothing. Raising it needs a component patch, and it trades against the low-side window: at
-  duty 0.6 a 20 kHz carrier leaves only ~20 µs for a two-channel conversion.
-- **4 kHz is 1/5 of the carrier, not a coincidence.** The loop blocks on a carrier event every
-  iteration, so its period quantises to whole carrier periods.
-- **The ~105 µs low-side cost is half wait, half conversion.** The wait can never exceed one
-  carrier period (50 µs), so the two `adc_oneshot` reads take the rest at ~24 µs per channel.
-
-Two sampling alternatives were built and rejected, both on side branches with the reasoning in
-their commits: an ISR-timed sampler (5.2 µs per read) and a DMA `adc_continuous` sampler
-(4.2 µs, which even lifted the loop to 10 kHz). Neither produced currents trustworthy enough to
-close the loop. Continuous mode has no PWM trigger, so samples are not guaranteed to land in the
-low-side window, and phase A/B are 12 µs apart. The blocking wait buys correctness, not just
-latency.
-
-## Protocol
-
-The protocol references live in [`docs/`](docs/README.md) (Chinese):
-
-| Layer | Interface | Document |
-| --- | --- | --- |
-| Motor tuning | UART0, single-letter commands | [`docs/serial-commands.md`](docs/serial-commands.md) |
-| Gripper control | UART0, `!` `#` `>` prefixes | [`docs/gripper-protocol.md`](docs/gripper-protocol.md) |
-| Fieldbus | CAN (TWAI), 1 Mbit/s | [`docs/can-protocol.md`](docs/can-protocol.md) |
-
-The tuning console and the gripper layer share **UART0** at 115200 8N1. A line whose first byte is
-`!`, `#` or `>` goes to the gripper; every other line is parsed as a single-letter tuning command
-(`h` prints the short list). The two are not arbitrated — whichever arrives is executed.
-
-## Notes worth knowing
-
-- **MT6816 needs CS setup/hold time.** Without it the first bit after CS is sampled too early,
-  the angle MSB reads back as zero, and the angle appears to jump 180° while `initFOC()` fails
-  with `zero_elec = -12345`. `cs_ena_pretrans = 8`, `cs_ena_posttrans = 4`.
-- **SPI byte order.** The IDF driver sends `tx_buffer` byte by byte, so a `uint16_t` command
-  word would go out little-endian first. Frames are built as explicit `uint8_t[2]` arrays.
-- **Do not suspend the FOC task mid-cycle.** Suspending it while a polling SPI transaction is in
-  flight leaves the driver stuck and every later read fails. Use the pause flag the loop checks.
-- **nSLEEP reads back 0 when the pin is output-only.** `GPIO_MODE_OUTPUT` leaves the input path
-  disabled, so `gpio_get_level()` always returns 0. Reconfigure as `GPIO_MODE_INPUT_OUTPUT`.
-- **The FOC loop overwrites open-loop tests.** `motor.move()` runs every 100 µs, so a voltage
-  written from the console is replaced immediately. Open-loop probes pause the loop first.
-- **The rack mechanism does not self-lock.** With the driver unpowered the rack slides under its
-  own weight — one power cycle cost about 8% of travel (~17°). The position at power-up is not
-  trustworthy; run `#HOME` to rebuild the reference, or accept the error.
-- **The position loop has dead-point error.** Near the mechanical end, error reaches several
-  degrees over 210.7° of travel, so an angle threshold alone misfires; a motionless window
-  (displacement ≤ 0.2° across `kStallWindows` samples) is required on top.
-- **Slow stick-slip fakes "motionless".** At 0.05 A the rack moves in jerks and can satisfy the
-  motionless window, reporting arrival early. For low-force commands read the residual angle
-  instead of trusting `ok pos`.
 
 ## License
 

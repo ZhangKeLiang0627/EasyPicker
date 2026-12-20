@@ -15,13 +15,17 @@
 </p>
 
 <p align="center">
+  <a href="images/showcase-twin.png"><img src="images/showcase-twin.png" width="100%" alt="3D 数字孪生模型" /></a>
+</p>
+
+<p align="center">
   <a href="images/showcase-main.png"><img src="images/showcase-main.png" width="49%" alt="主界面" /></a>
   &nbsp;
   <a href="images/showcase-appearance.png"><img src="images/showcase-appearance.png" width="49%" alt="设置 · 外观" /></a>
 </p>
 
 <p align="center">
-  <sub>左：主界面 · 3D 数字孪生与实时遥测&emsp;｜&emsp;右：设置 · 外观与模型配色（内嵌实时预览）</sub>
+  <sub>上：3D 数字孪生模型&emsp;｜&emsp;左下：主界面 · 实时遥测与控制&emsp;｜&emsp;右下：设置 · 外观与模型配色（内嵌实时预览）</sub>
 </p>
 
 ## 功能
