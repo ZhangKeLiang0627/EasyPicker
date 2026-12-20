@@ -2,6 +2,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { open } from "@tauri-apps/plugin-dialog";
 
 export interface DeviceInfo {
   address: string;
@@ -50,6 +51,17 @@ export const bridge = {
   exportFile(filename: string, content: string, dir = ""): Promise<string> {
     if (!isTauri) return Promise.reject(new Error("exportFile requires the Tauri runtime"));
     return invoke<string>("export_save", { filename, content, dir: dir || null });
+  },
+
+  async pickDirectory(title: string, defaultPath = ""): Promise<string | null> {
+    if (!isTauri) return null;
+    const picked = await open({
+      directory: true,
+      multiple: false,
+      title,
+      defaultPath: defaultPath || undefined,
+    });
+    return typeof picked === "string" ? picked : null;
   },
 
   setWindowTheme(theme: "light" | "dark"): Promise<void> {

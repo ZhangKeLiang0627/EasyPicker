@@ -1637,6 +1637,7 @@ async function boot(): Promise<void> {
       if (!settings.autoReconnect) cancelReconnect();
     }
     if (changed.includes("exportDir")) updateReplayDirHint();
+    if (changed.includes("skinColors")) twin?.setSkin(settings.skinColors);
     if (changed.includes("streamHz") && settings.autoStream && link.connected && !lock.locked && !replay) {
       void sendCmd(`#STREAM ${settings.streamHz}`, false);
     }
@@ -1662,7 +1663,9 @@ async function boot(): Promise<void> {
         el.twinTip.classList.remove("hidden");
       },
       onOrbitStart: () => clearViewPreset(),
+      onSelectPart: (part) => settingsPanel?.openSkinPart(part),
     });
+    twin.setSkin(settings.skinColors);
     el.twinLoading.classList.add("hidden");
   } catch (e) {
     el.twinLoading.textContent = `3D 模型加载失败：${String(e)}`;
@@ -1722,6 +1725,8 @@ async function boot(): Promise<void> {
     },
     exportLog: () => exportLogFile(),
     exportCurveCsv: () => exportCurveCsv(),
+    canPickExportDir: bridge.isTauri,
+    pickExportDir: (current) => bridge.pickDirectory("选择导出路径", current),
     toast,
     confirm: (title, text, onOk) => confirmDialog(title, text, onOk),
     focusUnlock: () => {

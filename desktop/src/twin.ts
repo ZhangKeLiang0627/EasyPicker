@@ -5,6 +5,7 @@ import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
 import type { LedFrame, StatusFrame } from "./proto";
+import { DEFAULT_SKIN_COLORS, type SkinColors, type SkinPart } from "./settings";
 
 const GRIP_TRAVEL_MM = 24.1;
 const PINION_PITCH_RADIUS_MM = 7.2;
@@ -54,6 +55,7 @@ export interface TwinRenderOptions {
 
 export interface TwinOptions {
   onHoverPart?: (label: string | null, clientX: number, clientY: number) => void;
+  onSelectPart?: (part: SkinPart) => void;
   onOrbitStart?: () => void;
 }
 
@@ -67,6 +69,7 @@ export interface Twin {
   setAutoRotate(enabled: boolean): void;
   setStale(stale: boolean): void;
   setTheme(theme: "light" | "dark"): void;
+  setSkin(colors: SkinColors): void;
   setRenderOptions(options: Partial<TwinRenderOptions>): void;
 }
 
@@ -166,11 +169,13 @@ export async function createTwin(container: HTMLElement, options: TwinOptions = 
   modelOffset.add(gltf.scene);
 
   const found: {
+    body: THREE.Mesh | null;
     gripL: THREE.Mesh | null;
     gripR: THREE.Mesh | null;
     gear: THREE.Mesh | null;
     ring: THREE.Mesh | null;
   } = {
+    body: null,
     gripL: null,
     gripR: null,
     gear: null,
@@ -179,7 +184,8 @@ export async function createTwin(container: HTMLElement, options: TwinOptions = 
   gltf.scene.traverse((object) => {
     const mesh = object as THREE.Mesh;
     if (!mesh.isMesh) return;
-    if (mesh.name === "gripL") found.gripL = mesh;
+    if (mesh.name === "body") found.body = mesh;
+    else if (mesh.name === "gripL") found.gripL = mesh;
     else if (mesh.name === "gripR") found.gripR = mesh;
     else if (mesh.name === "gear") found.gear = mesh;
     else if (mesh.name === "ring") found.ring = mesh;
@@ -189,11 +195,10 @@ export async function createTwin(container: HTMLElement, options: TwinOptions = 
   }
 
   // Hover inspection: map a raycast hit back to the nearest named part.
-  function partLabelOf(object: THREE.Object3D | null): string | null {
+  function partKeyOf(object: THREE.Object3D | null): SkinPart | null {
     let current: THREE.Object3D | null = object;
     while (current && current !== gltf.scene) {
-      const label = PART_LABELS[current.name];
-      if (label) return label;
+      if (PART_LABELS[current.name]) return current.name as SkinPart;
       current = current.parent;
     }
     return null;
@@ -201,14 +206,37 @@ export async function createTwin(container: HTMLElement, options: TwinOptions = 
   const raycaster = new THREE.Raycaster();
   const pointerNdc = new THREE.Vector2();
   let pointerDown = false;
+  let pointerDownAt: { x: number; y: number } | null = null;
   let lastHoverCheck = 0;
   const canvas = renderer.domElement;
-  canvas.addEventListener("pointerdown", () => {
+  function pickPartAt(clientX: number, clientY: number): SkinPart | null {
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    pointerNdc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+    pointerNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+    raycaster.setFromCamera(pointerNdc, camera);
+    const hits = raycaster.intersectObject(gltf.scene, true);
+    for (const hit of hits) {
+      const part = partKeyOf(hit.object);
+      if (part) return part;
+    }
+    return null;
+  }
+  canvas.addEventListener("pointerdown", (event) => {
     pointerDown = true;
+    pointerDownAt = { x: event.clientX, y: event.clientY };
     options.onHoverPart?.(null, 0, 0);
   });
   window.addEventListener("pointerup", () => {
     pointerDown = false;
+  });
+  canvas.addEventListener("pointerup", (event) => {
+    const down = pointerDownAt;
+    pointerDownAt = null;
+    if (!down) return;
+    if (Math.hypot(event.clientX - down.x, event.clientY - down.y) > 5) return;
+    const part = pickPartAt(event.clientX, event.clientY);
+    if (part) options.onSelectPart?.(part);
   });
   canvas.addEventListener("pointerleave", () => options.onHoverPart?.(null, 0, 0));
   canvas.addEventListener("pointermove", (event) => {
@@ -216,18 +244,8 @@ export async function createTwin(container: HTMLElement, options: TwinOptions = 
     const stamp = performance.now();
     if (stamp - lastHoverCheck < 40) return;
     lastHoverCheck = stamp;
-    const rect = canvas.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return;
-    pointerNdc.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
-    pointerNdc.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
-    raycaster.setFromCamera(pointerNdc, camera);
-    const hits = raycaster.intersectObject(gltf.scene, true);
-    let label: string | null = null;
-    for (const hit of hits) {
-      label = partLabelOf(hit.object);
-      if (label) break;
-    }
-    options.onHoverPart?.(label, event.clientX, event.clientY);
+    const part = pickPartAt(event.clientX, event.clientY);
+    options.onHoverPart?.(part ? PART_LABELS[part] ?? null : null, event.clientX, event.clientY);
   });
 
   // RGB-Ring shell: frosted diffuser band around the 24 LEDs; LED colours come
@@ -304,6 +322,19 @@ export async function createTwin(container: HTMLElement, options: TwinOptions = 
   let theme: "light" | "dark" = "dark";
   let showGrid = true;
   let showGlow = true;
+  let skinColors: SkinColors = { ...DEFAULT_SKIN_COLORS };
+
+  function ringUsesThemeColor(): boolean {
+    return skinColors.ring.toUpperCase() === DEFAULT_SKIN_COLORS.ring;
+  }
+
+  function applyRingColor(): void {
+    if (!ringShellMaterial) return;
+    const light = theme === "light";
+    ringShellMaterial.color.set(ringUsesThemeColor() ? (light ? 0xaab4c2 : 0x4a5260) : skinColors.ring);
+    ringShellMaterial.opacity = light ? 0.5 : 0.42;
+  }
+  applyRingColor();
 
   function applySceneTheme(): void {
     const light = theme === "light";
@@ -314,10 +345,7 @@ export async function createTwin(container: HTMLElement, options: TwinOptions = 
     hemi.groundColor.setHex(light ? 0x7a8696 : 0x1a2230);
     fill.intensity = light ? 0.5 : 0.9;
     rim.intensity = light ? 0.3 : 0.55;
-    if (ringShellMaterial) {
-      ringShellMaterial.color.setHex(light ? 0xaab4c2 : 0x4a5260);
-      ringShellMaterial.opacity = light ? 0.5 : 0.42;
-    }
+    applyRingColor();
     for (const sprite of glowSprites) sprite.visible = showGlow;
     for (const material of glowMaterials) {
       const blending = light ? THREE.NormalBlending : THREE.AdditiveBlending;
@@ -368,21 +396,93 @@ export async function createTwin(container: HTMLElement, options: TwinOptions = 
   applyLedFrame();
 
   const gripMaterials: THREE.MeshStandardMaterial[] = [];
-  for (const mesh of [found.gripL, found.gripR]) {
+  for (const part of ["gripL", "gripR", "body", "gear"] as const) {
+    const mesh = found[part];
     if (!mesh) continue;
     const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
     const cloned = materials.map((material) => {
       const copy = (material as THREE.MeshStandardMaterial).clone();
+      copy.vertexColors = true;
       copy.emissive = new THREE.Color(0x000000);
       copy.emissiveIntensity = 1;
       return copy;
     });
     mesh.material = cloned.length === 1 ? cloned[0]! : cloned;
-    gripMaterials.push(...cloned);
+    if (part === "gripL" || part === "gripR") gripMaterials.push(...cloned);
   }
   for (const mesh of [found.gripL, found.gripR, found.gear]) {
     if (mesh) mesh.frustumCulled = false; // positions shift with animation
   }
+
+  interface SkinData {
+    attr: THREE.BufferAttribute;
+    array: Float32Array;
+    count: number;
+    lums: Float32Array;
+    mask: Uint8Array | null;
+  }
+  function prepareSkin(mesh: THREE.Mesh | null, selective: boolean): SkinData | null {
+    const attr = mesh?.geometry.attributes.color;
+    if (!attr) return null;
+    const array = attr.array as Float32Array;
+    const count = Math.floor(array.length / 3);
+    const lums = new Float32Array(count);
+    const mask = selective ? new Uint8Array(count) : null;
+    for (let i = 0; i < count; i++) {
+      const r = array[i * 3]!;
+      const g = array[i * 3 + 1]!;
+      const b = array[i * 3 + 2]!;
+      lums[i] = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      if (mask) {
+        const max = Math.max(r, g, b);
+        const min = Math.min(r, g, b);
+        mask[i] = max > 0.02 && (max - min) / max > 0.35 ? 1 : 0;
+      }
+    }
+    return { attr: attr as THREE.BufferAttribute, array, count, lums, mask };
+  }
+  const skinData: Partial<Record<"gripL" | "gripR" | "body" | "gear", SkinData | null>> = {
+    gripL: prepareSkin(found.gripL, true),
+    gripR: prepareSkin(found.gripR, true),
+    body: prepareSkin(found.body, false),
+    gear: prepareSkin(found.gear, false),
+  };
+  const skinColor = new THREE.Color();
+
+  function recolorPart(part: "gripL" | "gripR" | "body" | "gear", hex: string): void {
+    const data = skinData[part];
+    if (!data) return;
+    skinColor.set(hex);
+    const { array, count, lums, mask, attr } = data;
+    const lum = 0.2126 * skinColor.r + 0.7152 * skinColor.g + 0.0722 * skinColor.b;
+    if (lum < 0.0008) {
+      for (let i = 0; i < count; i++) {
+        if (mask && !mask[i]) continue;
+        array[i * 3] = 0;
+        array[i * 3 + 1] = 0;
+        array[i * 3 + 2] = 0;
+      }
+    } else {
+      const nr = skinColor.r / lum;
+      const ng = skinColor.g / lum;
+      const nb = skinColor.b / lum;
+      for (let i = 0; i < count; i++) {
+        if (mask && !mask[i]) continue;
+        const l = lums[i]!;
+        const j = i * 3;
+        array[j] = Math.min(1, nr * l);
+        array[j + 1] = Math.min(1, ng * l);
+        array[j + 2] = Math.min(1, nb * l);
+      }
+    }
+    attr.needsUpdate = true;
+  }
+
+  function applySkin(): void {
+    for (const part of ["gripL", "gripR", "body", "gear"] as const) recolorPart(part, skinColors[part]);
+    applyRingColor();
+  }
+  applySkin();
 
   function resize(): void {
     const w = container.clientWidth;
@@ -507,6 +607,11 @@ export async function createTwin(container: HTMLElement, options: TwinOptions = 
       if (theme === next) return;
       theme = next;
       applySceneTheme();
+    },
+
+    setSkin(colors: SkinColors): void {
+      skinColors = { ...colors };
+      applySkin();
     },
 
     setRenderOptions(options: Partial<TwinRenderOptions>): void {

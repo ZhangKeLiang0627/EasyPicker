@@ -3,19 +3,25 @@
 
 import {
   CHART_WINDOW_CHOICES,
+  DEFAULT_SKIN_COLORS,
   LOG_LINE_CHOICES,
   REPLAY_SPEEDS,
+  SKIN_PART_ORDER,
+  SKIN_PRESETS,
+  SKIN_SWATCHES,
   STREAM_HZ_MAX,
   STREAM_HZ_MIN,
   STREAM_HZ_STEP,
   isValidExportDir,
   normalizeExportDir,
+  normalizeHexColor,
   onSettingsChange,
   resetSettings,
   resolveTheme,
   settings,
   updateSettings,
   type Settings,
+  type SkinPart,
 } from "./settings";
 import {
   DEVICE_GROUPS,
@@ -47,6 +53,8 @@ export interface SettingsPanelDeps {
   forgetLastDevice(): void;
   exportLog(): Promise<ExportResult>;
   exportCurveCsv(): Promise<ExportResult>;
+  canPickExportDir: boolean;
+  pickExportDir(current: string): Promise<string | null>;
   toast(message: string): void;
   focusUnlock(): void;
   confirm(title: string, text: string, onOk: () => void): void;
@@ -85,6 +93,7 @@ function svgStepIcon(dir: 1 | -1): string {
 
 export interface SettingsPanel {
   open(tab?: string): void;
+  openSkinPart(part: SkinPart): void;
   onDeviceUpdate(): void;
   onLayoutChange(): void;
   syncSettingsUI(): void;
@@ -136,6 +145,7 @@ export function initSettingsPanel(deps: SettingsPanelDeps): SettingsPanel {
       btn.tabIndex = active ? 0 : -1;
     }
     for (const page of pages) page.classList.toggle("active", page.dataset.page === tab);
+    if (tab !== "appearance") closeSkinPopover();
     title.textContent = TAB_TITLES[tab] ?? "";
     if (tab === "workspace") syncLayoutUI();
     if (tab === "device") {
@@ -193,6 +203,226 @@ export function initSettingsPanel(deps: SettingsPanelDeps): SettingsPanel {
       const theme = card.dataset.theme;
       if (theme === "system" || theme === "light" || theme === "dark") updateSettings({ theme });
     });
+  }
+
+  // ---------------------------------------------------------------- 3D skin colors
+
+  const SKIN_PART_META: Record<SkinPart, { name: string; sub: string; badge?: string }> = {
+    gripL: { name: "左夹爪", sub: "夹爪本体 · 金属衬套保留原色" },
+    gripR: { name: "右夹爪", sub: "夹爪本体 · 金属衬套保留原色" },
+    body: { name: "机身主体", sub: "灰阶明暗层次保留，整体换色" },
+    gear: { name: "驱动齿轮", sub: "随开合转动 · 金属质感" },
+    ring: { name: "灯环扩散罩", sub: "仅罩壳色调 · LED 仍按设备遥测着色", badge: "LED 跟随遥测" },
+  };
+
+  const skinPresetsEl = byId<HTMLDivElement>("skin-presets");
+  const skinPartsEl = byId<HTMLDivElement>("skin-parts");
+  const skinLinkInput = byId<HTMLInputElement>("skin-grip-linked");
+  const skinPop = byId<HTMLDivElement>("skin-pop");
+  const skinNative = byId<HTMLInputElement>("skin-native-color");
+  const setBodyEl = byId<HTMLDivElement>("set-body");
+  const skinRowByPart = new Map<SkinPart, HTMLDivElement>();
+  let skinPopPart: SkinPart | null = null;
+
+  function sameHex(a: string, b: string): boolean {
+    return a.toUpperCase() === b.toUpperCase();
+  }
+
+  function activeSkinPreset(): string | null {
+    for (const preset of SKIN_PRESETS) {
+      if (SKIN_PART_ORDER.every((part) => sameHex(preset.colors[part], settings.skinColors[part]))) return preset.id;
+    }
+    return null;
+  }
+
+  function skinSwatchOf(part: SkinPart): HTMLButtonElement | null {
+    return skinRowByPart.get(part)?.querySelector<HTMLButtonElement>(".skin-swatch") ?? null;
+  }
+
+  function updateSkinPopSelection(): void {
+    if (!skinPopPart) return;
+    const current = settings.skinColors[skinPopPart];
+    for (const btn of skinPop.querySelectorAll<HTMLButtonElement>(".skin-pop-swatch")) {
+      btn.classList.toggle("selected", sameHex(btn.dataset.color ?? "", current));
+    }
+    const hexEl = skinPop.querySelector<HTMLSpanElement>(".skin-pop-hex");
+    if (hexEl) hexEl.textContent = current;
+  }
+
+  function positionSkinPop(anchor: HTMLButtonElement): void {
+    const rect = anchor.getBoundingClientRect();
+    const popRect = skinPop.getBoundingClientRect();
+    const left = Math.max(8, Math.min(rect.left, window.innerWidth - popRect.width - 8));
+    let top = rect.bottom + 8;
+    if (top + popRect.height > window.innerHeight - 8) top = Math.max(8, rect.top - popRect.height - 8);
+    skinPop.style.left = `${Math.round(left)}px`;
+    skinPop.style.top = `${Math.round(top)}px`;
+  }
+
+  function closeSkinPopover(): void {
+    if (!skinPopPart) return;
+    skinPopPart = null;
+    skinPop.classList.add("hidden");
+    for (const el of skinPartsEl.querySelectorAll(".skin-swatch.skin-pop-open")) el.classList.remove("skin-pop-open");
+  }
+
+  function openSkinPopover(part: SkinPart): void {
+    const anchor = skinSwatchOf(part);
+    if (!anchor) return;
+    skinPopPart = part;
+    skinPop.innerHTML = "";
+    skinPop.classList.remove("hidden");
+    for (const color of SKIN_SWATCHES) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "skin-pop-swatch";
+      btn.style.background = color;
+      btn.title = color;
+      btn.dataset.color = color;
+      btn.setAttribute("aria-label", `选择颜色 ${color}`);
+      btn.addEventListener("click", () => changeSkinPart(part, color));
+      skinPop.appendChild(btn);
+    }
+    const foot = document.createElement("div");
+    foot.className = "skin-pop-foot";
+    const hexEl = document.createElement("span");
+    hexEl.className = "skin-pop-hex mono";
+    const customBtn = document.createElement("button");
+    customBtn.type = "button";
+    customBtn.className = "skin-pop-custom";
+    customBtn.textContent = "自定义…";
+    customBtn.addEventListener("click", () => {
+      skinNative.value = settings.skinColors[part].toLowerCase();
+      skinNative.click();
+    });
+    foot.append(hexEl, customBtn);
+    skinPop.appendChild(foot);
+    for (const el of skinPartsEl.querySelectorAll(".skin-swatch.skin-pop-open")) el.classList.remove("skin-pop-open");
+    anchor.classList.add("skin-pop-open");
+    updateSkinPopSelection();
+    positionSkinPop(anchor);
+  }
+
+  function changeSkinPart(part: SkinPart, raw: string): void {
+    const hex = normalizeHexColor(raw);
+    if (!hex) return;
+    const next = { ...settings.skinColors };
+    if (settings.skinGripLinked && (part === "gripL" || part === "gripR")) {
+      next.gripL = hex;
+      next.gripR = hex;
+    } else {
+      next[part] = hex;
+    }
+    if (!SKIN_PART_ORDER.some((key) => next[key] !== settings.skinColors[key])) return;
+    updateSettings({ skinColors: next });
+  }
+
+  function applySkinPreset(id: string): void {
+    const preset = SKIN_PRESETS.find((item) => item.id === id);
+    if (!preset) return;
+    closeSkinPopover();
+    const next = { ...settings.skinColors };
+    let dirty = false;
+    for (const part of SKIN_PART_ORDER) {
+      if (!sameHex(next[part], preset.colors[part])) {
+        next[part] = preset.colors[part];
+        dirty = true;
+      }
+    }
+    if (dirty) updateSettings({ skinColors: next });
+  }
+
+  for (const preset of SKIN_PRESETS) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "skin-preset";
+    btn.dataset.preset = preset.id;
+    btn.setAttribute("role", "radio");
+    btn.setAttribute("aria-checked", "false");
+    btn.innerHTML = `
+      <span class="skin-preset-preview" style="--pg:${preset.colors.gripL};--pb:${preset.colors.body};--pring:${preset.colors.ring};--pgear:${preset.colors.gear}">
+        <span class="pp-ring"></span><span class="pp-orb"></span><span class="pp-gear"></span>
+      </span>
+      <span class="skin-preset-name">${preset.name}
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.2 4.2L19 7" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </span>`;
+    btn.addEventListener("click", () => applySkinPreset(preset.id));
+    skinPresetsEl.appendChild(btn);
+  }
+
+  for (const part of SKIN_PART_ORDER) {
+    const meta = SKIN_PART_META[part];
+    const row = document.createElement("div");
+    row.className = "skin-part-row";
+    row.dataset.part = part;
+    row.innerHTML = `
+      <button type="button" class="skin-swatch" aria-label="选择${meta.name}颜色" aria-haspopup="dialog"></button>
+      <div class="skin-part-info">
+        <div class="skin-part-title">${meta.name}${meta.badge ? `<span class="skin-badge">${meta.badge}</span>` : ""}</div>
+        <div class="skin-part-sub">${meta.sub}</div>
+      </div>
+      <span class="skin-part-val mono"></span>
+      <button type="button" class="skin-part-reset" title="恢复${meta.name}默认颜色" aria-label="恢复${meta.name}默认颜色">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.3-5.6M4 4.5V9h4.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>`;
+    skinPartsEl.appendChild(row);
+    skinRowByPart.set(part, row);
+    row.querySelector<HTMLButtonElement>(".skin-swatch")!.addEventListener("click", (event) => {
+      event.stopPropagation();
+      if (skinPopPart === part) closeSkinPopover();
+      else openSkinPopover(part);
+    });
+    row.querySelector<HTMLButtonElement>(".skin-part-reset")!.addEventListener("click", () => {
+      changeSkinPart(part, DEFAULT_SKIN_COLORS[part]);
+    });
+  }
+
+  skinLinkInput.addEventListener("change", () => {
+    closeSkinPopover();
+    if (!skinLinkInput.checked) {
+      updateSettings({ skinGripLinked: false });
+      return;
+    }
+    const next = { ...settings.skinColors };
+    next.gripR = next.gripL;
+    updateSettings({ skinGripLinked: true, skinColors: next });
+  });
+
+  skinNative.addEventListener("input", () => {
+    if (skinPopPart) changeSkinPart(skinPopPart, skinNative.value);
+  });
+  skinNative.addEventListener("change", () => closeSkinPopover());
+
+  document.addEventListener("pointerdown", (event) => {
+    if (!skinPopPart) return;
+    const target = event.target as Element | null;
+    if (!target) return;
+    if (skinPop.contains(target) || target.closest(".skin-swatch")) return;
+    closeSkinPopover();
+  });
+  window.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") closeSkinPopover();
+  });
+  setBodyEl.addEventListener("scroll", () => closeSkinPopover(), { passive: true });
+  window.addEventListener("resize", () => closeSkinPopover());
+
+  function syncSkinUI(): void {
+    skinLinkInput.checked = settings.skinGripLinked;
+    const active = activeSkinPreset();
+    for (const btn of skinPresetsEl.querySelectorAll<HTMLButtonElement>(".skin-preset")) {
+      const on = btn.dataset.preset === active;
+      btn.classList.toggle("active", on);
+      btn.setAttribute("aria-checked", String(on));
+    }
+    for (const part of SKIN_PART_ORDER) {
+      const row = skinRowByPart.get(part);
+      if (!row) continue;
+      const color = settings.skinColors[part];
+      row.querySelector<HTMLButtonElement>(".skin-swatch")!.style.setProperty("--c", color);
+      row.querySelector<HTMLSpanElement>(".skin-part-val")!.textContent = color;
+      row.classList.toggle("modified", !sameHex(color, DEFAULT_SKIN_COLORS[part]));
+    }
+    updateSkinPopSelection();
   }
 
   // ---------------------------------------------------------------- switches
@@ -334,6 +564,29 @@ export function initSettingsPanel(deps: SettingsPanelDeps): SettingsPanel {
       event.preventDefault();
       commitExportDir();
       exportDirInput.blur();
+    }
+  });
+  const exportDirPickBtn = byId<HTMLButtonElement>("set-export-dir-pick");
+  exportDirPickBtn.disabled = !deps.canPickExportDir;
+  exportDirPickBtn.title = deps.canPickExportDir ? "打开文件夹选择框" : "仅桌面应用可用";
+  exportDirPickBtn.addEventListener("click", async () => {
+    if (!deps.canPickExportDir) return;
+    exportDirPickBtn.disabled = true;
+    try {
+      const picked = await deps.pickExportDir(settings.exportDir);
+      if (picked === null) return;
+      const value = normalizeExportDir(picked);
+      if (!isValidExportDir(value)) {
+        flashStatus("所选路径无效，请重新选择", "warn", 3600);
+        return;
+      }
+      exportDirInput.value = value;
+      if (value !== settings.exportDir) updateSettings({ exportDir: value });
+      flashStatus(`导出路径已设为 ${value}`, "ok");
+    } catch (error) {
+      flashStatus(`选择路径失败：${String(error)}`, "err", 4200);
+    } finally {
+      exportDirPickBtn.disabled = !deps.canPickExportDir;
     }
   });
   byId<HTMLButtonElement>("set-export-dir-reset").addEventListener("click", () => {
@@ -644,6 +897,7 @@ export function initSettingsPanel(deps: SettingsPanelDeps): SettingsPanel {
 
   function syncSettingsUI(): void {
     syncThemeUI();
+    syncSkinUI();
     for (const [id, key] of SWITCHES) {
       const input = byId<HTMLInputElement>(id);
       const value = settings[key];
@@ -695,12 +949,17 @@ export function initSettingsPanel(deps: SettingsPanelDeps): SettingsPanel {
   }
   dialog.addEventListener("cancel", (event) => {
     event.preventDefault();
+    if (skinPopPart) {
+      closeSkinPopover();
+      return;
+    }
     requestClose();
   });
   dialog.addEventListener("click", (event) => {
     if (event.target === dialog) requestClose();
   });
   dialog.addEventListener("close", () => {
+    closeSkinPopover();
     if (statusTimer) clearTimeout(statusTimer);
     footerStatus.textContent = "";
     footerStatus.className = "set-status";
@@ -731,6 +990,15 @@ export function initSettingsPanel(deps: SettingsPanelDeps): SettingsPanel {
 
   return {
     open,
+    openSkinPart(part: SkinPart): void {
+      open("appearance");
+      const row = skinRowByPart.get(part);
+      if (!row) return;
+      row.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      row.classList.remove("flash");
+      void row.offsetWidth;
+      row.classList.add("flash");
+    },
     onDeviceUpdate(): void {
       if (!dialog.open) return;
       renderDevice();

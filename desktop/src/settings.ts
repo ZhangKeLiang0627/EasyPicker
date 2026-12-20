@@ -3,8 +3,65 @@
 export type ThemePref = "system" | "light" | "dark";
 export type ResolvedTheme = "light" | "dark";
 
+export type SkinPart = "gripL" | "gripR" | "body" | "gear" | "ring";
+export type SkinColors = Record<SkinPart, string>;
+
+export interface SkinPreset {
+  id: string;
+  name: string;
+  colors: SkinColors;
+}
+
+export const SKIN_PART_ORDER: SkinPart[] = ["gripL", "gripR", "body", "gear", "ring"];
+
+export const DEFAULT_SKIN_COLORS: SkinColors = {
+  gripL: "#FA8524",
+  gripR: "#FA8524",
+  body: "#4C525C",
+  gear: "#CC9E3D",
+  ring: "#4A5260",
+};
+
+export const SKIN_PRESETS: SkinPreset[] = [
+  { id: "factory", name: "原厂橙", colors: { gripL: "#FA8524", gripR: "#FA8524", body: "#4C525C", gear: "#CC9E3D", ring: "#4A5260" } },
+  { id: "glacier", name: "极地冰川", colors: { gripL: "#A9DCFF", gripR: "#A9DCFF", body: "#8FA6BC", gear: "#D7E8F7", ring: "#5C7A93" } },
+  { id: "aurora", name: "极光青", colors: { gripL: "#2EE6C8", gripR: "#2EE6C8", body: "#22454F", gear: "#8DF5E4", ring: "#1F5E66" } },
+  { id: "obsidian", name: "熔岩黑金", colors: { gripL: "#F6B23C", gripR: "#F6B23C", body: "#23262E", gear: "#FFD166", ring: "#3B2E1E" } },
+  { id: "cyber", name: "赛博紫", colors: { gripL: "#B487FF", gripR: "#B487FF", body: "#2C2542", gear: "#FF7AD9", ring: "#4B3C78" } },
+  { id: "coral", name: "珊瑚粉", colors: { gripL: "#FF7E8A", gripR: "#FF7E8A", body: "#4A3B44", gear: "#FFC27A", ring: "#6E4A52" } },
+];
+
+export const SKIN_SWATCHES = [
+  "#FA8524", "#F6B23C", "#FFD166", "#FF7E8A", "#FF5C5E", "#FF7AD9", "#B487FF", "#6C8CFF",
+  "#4DB7FF", "#2EE6C8", "#00C2A8", "#7FE36B", "#F2F3F5", "#B8BDC7", "#6B7684", "#2B323D",
+];
+
+export function cloneSkinColors(colors: SkinColors): SkinColors {
+  return { gripL: colors.gripL, gripR: colors.gripR, body: colors.body, gear: colors.gear, ring: colors.ring };
+}
+
+export function normalizeHexColor(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  const candidate = trimmed.startsWith("#") ? trimmed : `#${trimmed}`;
+  return /^#[0-9a-fA-F]{6}$/.test(candidate) ? candidate.toUpperCase() : null;
+}
+
+function loadSkinColors(raw: unknown): SkinColors {
+  const colors = cloneSkinColors(DEFAULT_SKIN_COLORS);
+  if (!raw || typeof raw !== "object") return colors;
+  const record = raw as Partial<Record<SkinPart, unknown>>;
+  for (const part of SKIN_PART_ORDER) {
+    const hex = normalizeHexColor(record[part]);
+    if (hex) colors[part] = hex;
+  }
+  return colors;
+}
+
 export interface Settings {
   theme: ThemePref;
+  skinColors: SkinColors;
+  skinGripLinked: boolean;
   logMaxLines: number;
   logAutoScroll: boolean;
   logShowTime: boolean;
@@ -33,6 +90,8 @@ export const CHART_WINDOW_CHOICES = [15, 30, 60, 120];
 
 export const DEFAULT_SETTINGS: Settings = {
   theme: "system",
+  skinColors: cloneSkinColors(DEFAULT_SKIN_COLORS),
+  skinGripLinked: true,
   logMaxLines: 420,
   logAutoScroll: true,
   logShowTime: true,
@@ -72,12 +131,14 @@ function validStreamHz(value: unknown): number | null {
 }
 
 function loadSettings(): Settings {
-  const result: Settings = { ...DEFAULT_SETTINGS };
+  const result: Settings = { ...DEFAULT_SETTINGS, skinColors: cloneSkinColors(DEFAULT_SKIN_COLORS) };
   try {
     const raw = localStorage.getItem(SETTINGS_KEY);
     if (raw) {
       const saved = JSON.parse(raw) as Partial<Record<keyof Settings, unknown>>;
       if (saved.theme === "system" || saved.theme === "light" || saved.theme === "dark") result.theme = saved.theme;
+      result.skinColors = loadSkinColors(saved.skinColors);
+      if (typeof saved.skinGripLinked === "boolean") result.skinGripLinked = saved.skinGripLinked;
       if (typeof saved.logMaxLines === "number" && LOG_LINE_CHOICES.includes(saved.logMaxLines)) result.logMaxLines = saved.logMaxLines;
       for (const key of ["logAutoScroll", "logShowTime", "chartOpen", "chartForce", "chartCurrent", "showGrid", "showGlow", "autoStream"] as const) {
         if (typeof saved[key] === "boolean") result[key] = saved[key] as boolean;
@@ -160,7 +221,7 @@ export function updateSettings(patch: Partial<Settings>): void {
 }
 
 export function resetSettings(): void {
-  settings = { ...DEFAULT_SETTINGS };
+  settings = { ...DEFAULT_SETTINGS, skinColors: cloneSkinColors(DEFAULT_SKIN_COLORS) };
   persist();
   const before = document.documentElement.dataset.theme;
   const resolved = applyTheme();

@@ -921,7 +921,7 @@ body.resizing-row, body.resizing-row * { cursor: row-resize !important; }
 .theme-name { display: flex; align-items: center; justify-content: space-between; padding: 0 2px 1px; font-size: 12px; font-weight: 550; }
 .theme-card.active .theme-name { color: var(--text); }
 .theme-card.active .theme-name::after { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--amber); }
-.theme-thumb { position: relative; display: block; height: 66px; border-radius: 7px; overflow: hidden; border: 1px solid var(--line); }
+.theme-thumb { position: relative; display: block; height: 56px; border-radius: 7px; overflow: hidden; border: 1px solid var(--line); }
 .theme-thumb i { position: absolute; display: block; }
 .theme-thumb .tt-top { left: 0; right: 0; top: 0; height: 12px; }
 .theme-thumb .tt-view { left: 0; right: 38%; top: 12px; bottom: 0; }
@@ -946,7 +946,118 @@ body.resizing-row, body.resizing-row * { cursor: row-resize !important; }
 .theme-thumb.sys .tt-side { background: linear-gradient(180deg, #f7f9fb 0 50%, #121a25 50% 100%); }
 .theme-thumb.sys .tt-accent { background: linear-gradient(90deg, #e8741f 0 50%, #ff8c3a 50.5% 100%); }
 .theme-thumb.sys .tt-dot { background: linear-gradient(90deg, #cdd6e2 0 50%, #2c3b50 50.5% 100%); }
-.theme-hint { font-size: 11px; color: var(--dim); padding: 10px 4px 0; }
+.theme-hint { font-size: 11px; color: var(--dim); padding: 6px 4px 0; }
+.set-page[data-page="appearance"] .set-group-label { margin-top: 10px; }
+
+.skin-presets { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 7px; padding: 2px 4px 2px; }
+.skin-preset {
+  display: flex; flex-direction: column; gap: 5px; padding: 5px;
+  border-radius: 10px; border: 1px solid transparent; background: var(--card);
+  cursor: pointer; text-align: left; font: inherit;
+  transition: background .15s, border-color .15s;
+}
+.skin-preset:hover { background: var(--ghost-hover); border-color: var(--line-strong); }
+.skin-preset.active { border-color: var(--amber); background: var(--amber-soft); }
+.skin-preset:focus-visible { outline: none; border-color: var(--amber); box-shadow: 0 0 0 2px var(--amber-ring); }
+.skin-preset-preview {
+  position: relative; display: block; height: 28px; border-radius: 6px; overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background:
+    radial-gradient(120% 120% at 18% 0%, color-mix(in srgb, var(--pb) 70%, white 30%), transparent 58%),
+    linear-gradient(150deg, var(--pb), color-mix(in srgb, var(--pb) 62%, black));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18);
+}
+.skin-preset-preview .pp-ring {
+  position: absolute; left: 50%; top: 50%; width: 22px; height: 22px; margin: -11px 0 0 -11px;
+  border-radius: 50%; border: 1.5px solid var(--pring); opacity: .9; box-shadow: 0 0 8px -2px var(--pring);
+}
+.skin-preset-preview .pp-orb {
+  position: absolute; left: 50%; top: 50%; width: 12px; height: 12px; margin: -6px 0 0 -6px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 32% 28%, color-mix(in srgb, var(--pg) 62%, white), var(--pg) 60%, color-mix(in srgb, var(--pg) 68%, black));
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.4);
+}
+.skin-preset-preview .pp-gear {
+  position: absolute; right: 5px; bottom: 5px; width: 5px; height: 5px; border-radius: 50%;
+  background: var(--pgear); box-shadow: 0 0 6px color-mix(in srgb, var(--pgear) 70%, transparent);
+}
+.skin-preset-name {
+  display: flex; align-items: center; justify-content: space-between; gap: 2px;
+  padding: 0 1px 1px; font-size: 10.5px; font-weight: 550; color: var(--text); white-space: nowrap;
+}
+.skin-preset-name svg { width: 11px; height: 11px; color: var(--amber); opacity: 0; transform: scale(0.6); transition: opacity .15s, transform .15s; flex: none; }
+.skin-preset.active .skin-preset-name svg { opacity: 1; transform: none; }
+
+.skin-parts { display: flex; flex-direction: column; gap: 1px; margin: 0 -4px; }
+.skin-part-row {
+  display: flex; align-items: center; gap: 10px; padding: 4px 8px;
+  border-radius: 10px; border: 1px solid transparent;
+  transition: background .15s, border-color .15s;
+}
+.skin-part-row:hover { background: var(--ghost-hover); border-color: var(--line); }
+.skin-part-row.flash { animation: skinRowFlash 1.1s ease; }
+@keyframes skinRowFlash {
+  0% { background: var(--amber-soft); border-color: var(--amber-line); }
+  100% { background: transparent; border-color: transparent; }
+}
+.skin-swatch {
+  position: relative; width: 30px; height: 30px; flex: none; padding: 0;
+  border-radius: 9px; border: 1px solid rgba(255, 255, 255, 0.22); background: var(--c);
+  cursor: pointer; overflow: hidden;
+  box-shadow: 0 6px 14px -8px var(--c), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+  transition: transform .14s ease;
+}
+.skin-swatch::after { content: ""; position: absolute; inset: 0; background: linear-gradient(140deg, rgba(255, 255, 255, 0.3), transparent 46%, rgba(0, 0, 0, 0.28)); }
+.skin-swatch:hover { transform: scale(1.05); }
+.skin-swatch:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
+.skin-swatch.skin-pop-open { outline: 2px solid var(--amber); outline-offset: 2px; }
+.skin-part-info { flex: 1; min-width: 0; }
+.skin-part-title { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 550; color: var(--text); line-height: 1.3; }
+.skin-part-sub { margin-top: 1px; font-size: 10px; line-height: 1.3; color: var(--dim); }
+.skin-badge {
+  display: inline-flex; align-items: center; gap: 4px; padding: 1px 6px;
+  font-size: 9.5px; font-weight: 500; border-radius: 999px; white-space: nowrap;
+  color: var(--teal); background: rgba(55, 211, 196, 0.1); border: 1px solid rgba(55, 211, 196, 0.28);
+}
+.skin-badge::before { content: ""; width: 4px; height: 4px; border-radius: 50%; background: currentColor; }
+.skin-part-val { flex: none; font-size: 11px; color: var(--muted); letter-spacing: .02em; }
+.skin-part-reset {
+  flex: none; width: 24px; height: 24px; display: grid; place-items: center;
+  border: none; border-radius: 7px; background: transparent; color: var(--dim); cursor: pointer;
+  opacity: 0; pointer-events: none; transition: opacity .15s, background .15s, color .15s;
+}
+.skin-part-row.modified .skin-part-reset { opacity: 1; pointer-events: auto; }
+.skin-part-reset:hover { background: var(--ghost-hover); color: var(--amber); }
+.skin-part-reset:focus-visible { outline: 2px solid var(--amber); outline-offset: 1px; }
+.skin-part-reset svg { width: 13px; height: 13px; }
+
+.skin-pop {
+  position: fixed; z-index: 80; width: 228px; padding: 10px; border-radius: 12px;
+  background: var(--dlg-bg); border: 1px solid var(--line-strong); box-shadow: var(--dlg-shadow);
+  display: grid; grid-template-columns: repeat(8, 1fr); gap: 6px;
+  animation: skinPopIn .14s ease;
+}
+@keyframes skinPopIn {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: none; }
+}
+.skin-pop-swatch {
+  width: 19px; height: 19px; padding: 0; border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.16); cursor: pointer; transition: transform .12s;
+}
+.skin-pop-swatch:hover { transform: scale(1.15); }
+.skin-pop-swatch.selected { box-shadow: 0 0 0 2px var(--dlg-bg), 0 0 0 3.5px var(--amber); }
+.skin-pop-foot {
+  grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding-top: 8px; margin-top: 2px; border-top: 1px solid var(--line);
+}
+.skin-pop-hex { font-size: 10.5px; color: var(--muted); letter-spacing: .02em; }
+.skin-pop-custom {
+  border: 1px solid var(--line-strong); background: var(--btn-bg); color: var(--text);
+  font: inherit; font-size: 11px; padding: 4px 9px; border-radius: 7px; cursor: pointer;
+}
+.skin-pop-custom:hover { border-color: var(--line-hover); background: var(--btn-hover); }
+.skin-native-color { position: fixed; left: -100px; top: -100px; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
 
 .switch { position: relative; display: inline-flex; width: 36px; height: 20px; flex: none; cursor: pointer; }
 .switch input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }

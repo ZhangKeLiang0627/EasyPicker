@@ -368,6 +368,19 @@
                 </button>
               </div>
               <div class="theme-hint" id="theme-hint">—</div>
+
+              <div class="set-group-label">
+                3D 模型配色
+                <span class="set-group-note">仅影响孪生外观 · 不改设备</span>
+              </div>
+              <div class="skin-presets" id="skin-presets" role="radiogroup" aria-label="配色预设"></div>
+              <div class="set-row">
+                <div class="set-label"><b>左右夹爪联动</b><span>修改一侧夹爪时同步另一侧</span></div>
+                <label class="switch"><input id="skin-grip-linked" type="checkbox" aria-label="左右夹爪联动" /><i></i></label>
+              </div>
+              <div class="skin-parts" id="skin-parts"></div>
+              <div id="skin-pop" class="skin-pop hidden" role="dialog" aria-label="选择颜色"></div>
+              <input id="skin-native-color" class="skin-native-color" type="color" tabindex="-1" aria-hidden="true" />
             </div>
 
             <div class="set-page" data-page="workspace">
@@ -400,6 +413,7 @@
                 <div class="set-ctl">
                   <div class="path-box">
                     <input id="set-export-dir" class="path-input" type="text" spellcheck="false" autocomplete="off" placeholder="默认（Documents\EasyPicker）" aria-label="导出路径" />
+                    <button id="set-export-dir-pick" type="button" class="btn ghost small">选择…</button>
                     <button id="set-export-dir-reset" type="button" class="btn ghost small">默认</button>
                   </div>
                 </div>
