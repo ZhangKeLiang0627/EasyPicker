@@ -352,33 +352,50 @@
 
           <div class="set-body" id="set-body">
             <div class="set-page active" data-page="appearance">
-              <div class="set-group-label">主题</div>
-              <div class="theme-grid" id="theme-grid" role="radiogroup" aria-label="主题">
-                <button type="button" class="theme-card" data-theme="system" role="radio" aria-checked="false">
-                  <span class="theme-thumb sys"><i class="tt-top"></i><i class="tt-view"></i><i class="tt-side"></i><i class="tt-accent"></i><i class="tt-dot"></i></span>
-                  <span class="theme-name">跟随系统</span>
-                </button>
-                <button type="button" class="theme-card" data-theme="light" role="radio" aria-checked="false">
-                  <span class="theme-thumb light"><i class="tt-top"></i><i class="tt-view"></i><i class="tt-side"></i><i class="tt-accent"></i><i class="tt-dot"></i></span>
-                  <span class="theme-name">白天</span>
-                </button>
-                <button type="button" class="theme-card" data-theme="dark" role="radio" aria-checked="false">
-                  <span class="theme-thumb dark"><i class="tt-top"></i><i class="tt-view"></i><i class="tt-side"></i><i class="tt-accent"></i><i class="tt-dot"></i></span>
-                  <span class="theme-name">黑色</span>
-                </button>
+              <div class="skin-preview" id="skin-preview">
+                <div class="skin-preview-stage" id="skin-preview-stage"></div>
+                <div class="skin-preview-empty hidden" id="skin-preview-empty">3D 模型未加载</div>
+                <div class="skin-preview-tag"><i></i>实时预览</div>
+                <div class="skin-preview-hint">拖动旋转 · 滚轮缩放 · 双击复位</div>
+                <div class="skin-preview-bar">
+                  <div class="vp-views" role="radiogroup" aria-label="预览视角">
+                    <button type="button" class="vp-view active" role="radio" aria-checked="true" data-view="iso">等轴</button>
+                    <button type="button" class="vp-view" role="radio" aria-checked="false" data-view="front">正视</button>
+                    <button type="button" class="vp-view" role="radio" aria-checked="false" data-view="side">侧视</button>
+                    <button type="button" class="vp-view" role="radio" aria-checked="false" data-view="top">俯视</button>
+                  </div>
+                  <button type="button" class="btn ghost small" id="skin-preview-rotate" aria-pressed="false" title="相机绕模型缓慢旋转">自动旋转</button>
+                </div>
               </div>
-              <div class="theme-hint" id="theme-hint">—</div>
+              <div class="skin-controls" id="skin-controls">
+                <div class="set-group-label">主题</div>
+                <div class="theme-grid" id="theme-grid" role="radiogroup" aria-label="主题">
+                  <button type="button" class="theme-card" data-theme="system" role="radio" aria-checked="false">
+                    <span class="theme-thumb sys"><i class="tt-top"></i><i class="tt-view"></i><i class="tt-side"></i><i class="tt-accent"></i><i class="tt-dot"></i></span>
+                    <span class="theme-name">跟随系统</span>
+                  </button>
+                  <button type="button" class="theme-card" data-theme="light" role="radio" aria-checked="false">
+                    <span class="theme-thumb light"><i class="tt-top"></i><i class="tt-view"></i><i class="tt-side"></i><i class="tt-accent"></i><i class="tt-dot"></i></span>
+                    <span class="theme-name">白天</span>
+                  </button>
+                  <button type="button" class="theme-card" data-theme="dark" role="radio" aria-checked="false">
+                    <span class="theme-thumb dark"><i class="tt-top"></i><i class="tt-view"></i><i class="tt-side"></i><i class="tt-accent"></i><i class="tt-dot"></i></span>
+                    <span class="theme-name">黑色</span>
+                  </button>
+                </div>
+                <div class="theme-hint" id="theme-hint">—</div>
 
-              <div class="set-group-label">
-                3D 模型配色
-                <span class="set-group-note">仅影响孪生外观 · 不改设备</span>
+                <div class="set-group-label">
+                  3D 模型配色
+                  <span class="set-group-note">仅影响孪生外观 · 不改设备</span>
+                </div>
+                <div class="skin-presets" id="skin-presets" role="radiogroup" aria-label="配色预设"></div>
+                <div class="set-row">
+                  <div class="set-label"><b>左右夹爪联动</b><span>修改一侧夹爪时同步另一侧</span></div>
+                  <label class="switch"><input id="skin-grip-linked" type="checkbox" aria-label="左右夹爪联动" /><i></i></label>
+                </div>
+                <div class="skin-parts" id="skin-parts"></div>
               </div>
-              <div class="skin-presets" id="skin-presets" role="radiogroup" aria-label="配色预设"></div>
-              <div class="set-row">
-                <div class="set-label"><b>左右夹爪联动</b><span>修改一侧夹爪时同步另一侧</span></div>
-                <label class="switch"><input id="skin-grip-linked" type="checkbox" aria-label="左右夹爪联动" /><i></i></label>
-              </div>
-              <div class="skin-parts" id="skin-parts"></div>
               <div id="skin-pop" class="skin-pop hidden" role="dialog" aria-label="选择颜色"></div>
               <input id="skin-native-color" class="skin-native-color" type="color" tabindex="-1" aria-hidden="true" />
             </div>

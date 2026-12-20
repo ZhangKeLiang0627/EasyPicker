@@ -557,8 +557,8 @@ body.resizing-row, body.resizing-row * { cursor: row-resize !important; }
   min-width: 0;
   user-select: text;
 }
-.panel::-webkit-scrollbar, .log::-webkit-scrollbar, .dev-list::-webkit-scrollbar, .set-body::-webkit-scrollbar { width: 8px; }
-.panel::-webkit-scrollbar-thumb, .log::-webkit-scrollbar-thumb, .dev-list::-webkit-scrollbar-thumb, .set-body::-webkit-scrollbar-thumb { background: var(--scroll-thumb); border-radius: 4px; }
+.panel::-webkit-scrollbar, .log::-webkit-scrollbar, .dev-list::-webkit-scrollbar, .set-body::-webkit-scrollbar, .skin-controls::-webkit-scrollbar { width: 8px; }
+.panel::-webkit-scrollbar-thumb, .log::-webkit-scrollbar-thumb, .dev-list::-webkit-scrollbar-thumb, .set-body::-webkit-scrollbar-thumb, .skin-controls::-webkit-scrollbar-thumb { background: var(--scroll-thumb); border-radius: 4px; }
 
 .card {
   background: var(--card);
@@ -948,6 +948,57 @@ body.resizing-row, body.resizing-row * { cursor: row-resize !important; }
 .theme-thumb.sys .tt-dot { background: linear-gradient(90deg, #cdd6e2 0 50%, #2c3b50 50.5% 100%); }
 .theme-hint { font-size: 11px; color: var(--dim); padding: 6px 4px 0; }
 .set-page[data-page="appearance"] .set-group-label { margin-top: 10px; }
+
+.dlg.settings.preview-tab .set-body { display: flex; overflow: hidden; }
+.dlg.settings.preview-tab .set-page[data-page="appearance"].active { flex: 1; min-width: 0; min-height: 0; display: flex; gap: 14px; }
+.skin-preview {
+  position: relative; flex: 1; min-width: 0; min-height: 0; overflow: hidden;
+  border-radius: 12px; border: 1px solid var(--line); user-select: none;
+  background: radial-gradient(ellipse 90% 75% at 50% 38%, var(--vp-grad-1) 0%, var(--vp-grad-2) 55%, var(--vp-grad-3) 100%);
+}
+.skin-preview-stage { position: absolute; inset: 0; }
+.skin-preview-empty { position: absolute; inset: 0; display: grid; place-items: center; font-size: 12px; color: var(--dim); }
+.skin-preview-tag {
+  position: absolute; left: 10px; top: 10px; display: inline-flex; align-items: center; gap: 6px;
+  padding: 4px 9px; border-radius: 7px; pointer-events: none;
+  background: var(--vp-chip-bg); border: 1px solid var(--line-strong); color: var(--vp-chip-ink);
+  font-size: 10.5px; letter-spacing: .3px; backdrop-filter: blur(8px);
+}
+.skin-preview-tag i { width: 6px; height: 6px; border-radius: 50%; background: var(--green); box-shadow: 0 0 6px var(--green-dot-glow); }
+.skin-preview-hint {
+  position: absolute; right: 12px; top: 14px; pointer-events: none;
+  font-size: 10px; letter-spacing: .25px; color: var(--dim); white-space: nowrap;
+}
+.skin-preview-bar { position: absolute; left: 10px; right: 10px; bottom: 10px; display: flex; align-items: center; gap: 6px; }
+.skin-preview-bar .vp-views { backdrop-filter: blur(8px); }
+.skin-preview-bar .btn.ghost.small {
+  background: var(--vp-chip-bg); border-color: var(--line-strong); backdrop-filter: blur(8px);
+}
+.skin-preview-bar .btn.ghost.small:hover { background: var(--btn-hover); border-color: var(--line-hover); }
+.skin-preview-bar .btn.ghost.small.active { background: var(--amber-soft); border-color: var(--amber-line); color: var(--amber-ink); }
+.skin-controls {
+  flex: none; width: 330px; min-height: 0; overflow-y: auto; overflow-x: hidden;
+  padding: 0 4px 4px 2px;
+}
+.skin-controls .set-group-label { margin: 8px 2px 3px; }
+.skin-controls .set-group-label:first-child { margin-top: 2px; }
+.skin-controls .theme-grid { gap: 8px; padding: 4px 0 2px; }
+.skin-controls .theme-card { gap: 5px; padding: 6px; }
+.skin-controls .theme-thumb { height: 42px; }
+.skin-controls .theme-hint { padding-top: 2px; font-size: 10.5px; }
+.skin-controls .skin-presets { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px 7px; padding: 2px 0; }
+.skin-controls .skin-preset { gap: 4px; padding: 4px; }
+.skin-controls .skin-preset-preview { height: 22px; }
+.skin-controls .skin-preset-preview .pp-ring { width: 18px; height: 18px; margin: -9px 0 0 -9px; }
+.skin-controls .skin-preset-preview .pp-orb { width: 10px; height: 10px; margin: -5px 0 0 -5px; }
+.skin-controls .skin-preset-preview .pp-gear { right: 4px; bottom: 4px; width: 4px; height: 4px; }
+.skin-controls .skin-preset-name { font-size: 10px; }
+.skin-controls .set-row { padding: 4px 4px; }
+.skin-controls .skin-parts { margin: 0 -2px; }
+.skin-controls .skin-part-row { padding: 3px 6px; gap: 9px; }
+.skin-controls .skin-swatch { width: 26px; height: 26px; border-radius: 8px; }
+.skin-controls .skin-part-sub { margin-top: 0; line-height: 1.25; }
+.skin-controls .skin-part-reset { width: 22px; height: 22px; }
 
 .skin-presets { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 7px; padding: 2px 4px 2px; }
 .skin-preset {

@@ -55,6 +55,7 @@ export interface SettingsPanelDeps {
   exportCurveCsv(): Promise<ExportResult>;
   canPickExportDir: boolean;
   pickExportDir(current: string): Promise<string | null>;
+  showTwinPreview(active: boolean): void;
   toast(message: string): void;
   focusUnlock(): void;
   confirm(title: string, text: string, onOk: () => void): void;
@@ -145,6 +146,9 @@ export function initSettingsPanel(deps: SettingsPanelDeps): SettingsPanel {
       btn.tabIndex = active ? 0 : -1;
     }
     for (const page of pages) page.classList.toggle("active", page.dataset.page === tab);
+    const previewOn = dialog.open && tab === "appearance";
+    dialog.classList.toggle("preview-tab", previewOn);
+    deps.showTwinPreview(previewOn);
     if (tab !== "appearance") closeSkinPopover();
     title.textContent = TAB_TITLES[tab] ?? "";
     if (tab === "workspace") syncLayoutUI();
@@ -401,7 +405,10 @@ export function initSettingsPanel(deps: SettingsPanelDeps): SettingsPanel {
     closeSkinPopover();
   });
   window.addEventListener("keydown", (event) => {
-    if (event.key === "Escape") closeSkinPopover();
+    if (event.key === "Escape" && skinPopPart) {
+      event.preventDefault();
+      closeSkinPopover();
+    }
   });
   setBodyEl.addEventListener("scroll", () => closeSkinPopover(), { passive: true });
   window.addEventListener("resize", () => closeSkinPopover());
@@ -959,6 +966,8 @@ export function initSettingsPanel(deps: SettingsPanelDeps): SettingsPanel {
     if (event.target === dialog) requestClose();
   });
   dialog.addEventListener("close", () => {
+    dialog.classList.remove("preview-tab");
+    deps.showTwinPreview(false);
     closeSkinPopover();
     if (statusTimer) clearTimeout(statusTimer);
     footerStatus.textContent = "";

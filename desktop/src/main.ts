@@ -43,6 +43,9 @@ const el = {
   viewport: document.querySelector<HTMLElement>(".viewport")!,
   twinHost: $<HTMLDivElement>("twin"),
   twinLoading: $<HTMLDivElement>("twin-loading"),
+  skinPreviewStage: $<HTMLDivElement>("skin-preview-stage"),
+  skinPreviewEmpty: $<HTMLDivElement>("skin-preview-empty"),
+  skinPreviewRotate: $<HTMLButtonElement>("skin-preview-rotate"),
   vpState: $<HTMLSpanElement>("vp-state"),
   vpOpen: $<HTMLSpanElement>("vp-open"),
   staleBadge: $<HTMLDivElement>("stale-badge"),
@@ -1595,14 +1598,22 @@ function clearViewPreset(): void {
   }
 }
 
-function selectViewPreset(preset: TwinViewPreset, button?: HTMLButtonElement): void {
-  clearViewPreset();
-  const target = button ?? viewButtons.find((btn) => btn.dataset.view === preset);
-  if (target) {
-    target.classList.add("active");
-    target.setAttribute("aria-checked", "true");
+function selectViewPreset(preset: TwinViewPreset): void {
+  for (const btn of viewButtons) {
+    const on = btn.dataset.view === preset;
+    btn.classList.toggle("active", on);
+    btn.setAttribute("aria-checked", String(on));
   }
   twin?.setViewPreset(preset);
+}
+
+function setTwinPreview(active: boolean): void {
+  if (active) {
+    if (el.twinHost.parentElement !== el.skinPreviewStage) el.skinPreviewStage.appendChild(el.twinHost);
+  } else if (el.twinHost.parentElement !== el.viewport) {
+    el.viewport.prepend(el.twinHost);
+  }
+  el.skinPreviewEmpty.classList.toggle("hidden", twin !== null);
 }
 
 // ---------------------------------------------------------------- wires
@@ -1652,7 +1663,7 @@ async function boot(): Promise<void> {
   try {
     twin = await createTwin(el.twinHost, {
       onHoverPart: (label, clientX, clientY) => {
-        if (!label) {
+        if (!label || el.twinHost.parentElement !== el.viewport) {
           el.twinTip.classList.add("hidden");
           return;
         }
@@ -1727,6 +1738,7 @@ async function boot(): Promise<void> {
     exportCurveCsv: () => exportCurveCsv(),
     canPickExportDir: bridge.isTauri,
     pickExportDir: (current) => bridge.pickDirectory("选择导出路径", current),
+    showTwinPreview: (active) => setTwinPreview(active),
     toast,
     confirm: (title, text, onOk) => confirmDialog(title, text, onOk),
     focusUnlock: () => {
@@ -1897,15 +1909,20 @@ async function boot(): Promise<void> {
   for (const btn of viewButtons) {
     btn.addEventListener("click", () => {
       const preset = btn.dataset.view as TwinViewPreset | undefined;
-      if (preset) selectViewPreset(preset, btn);
+      if (preset) selectViewPreset(preset);
     });
   }
-  el.btnAutoRotate.addEventListener("click", () => {
-    autoRotateOn = !autoRotateOn;
-    twin?.setAutoRotate(autoRotateOn);
-    el.btnAutoRotate.classList.toggle("active", autoRotateOn);
-    el.btnAutoRotate.setAttribute("aria-pressed", String(autoRotateOn));
-  });
+  function setAutoRotate(on: boolean): void {
+    autoRotateOn = on;
+    twin?.setAutoRotate(on);
+    for (const btn of [el.btnAutoRotate, el.skinPreviewRotate]) {
+      btn.classList.toggle("active", on);
+      btn.setAttribute("aria-pressed", String(on));
+    }
+  }
+  el.btnAutoRotate.addEventListener("click", () => setAutoRotate(!autoRotateOn));
+  el.skinPreviewRotate.addEventListener("click", () => setAutoRotate(!autoRotateOn));
+  el.skinPreviewStage.addEventListener("dblclick", () => selectViewPreset("iso"));
 
   for (const speed of REPLAY_SPEEDS) {
     const btn = document.createElement("button");
