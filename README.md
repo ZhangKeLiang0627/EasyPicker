@@ -25,17 +25,17 @@ A single-axis BLDC picker built on ESP32-S3: FOC firmware, a 3D digital-twin des
 </p>
 
 <p align="center">
-  <a href="images/showcase-device-gripper.jpg"><img src="images/showcase-device-gripper.jpg" width="42%" alt="EasyPicker v1.1 picker assembly" /></a>
+  <a href="images/showcase-device-gripper.jpg"><img src="images/showcase-device-gripper.jpg" width="42%" alt="EasyPicker picker assembly" /></a>
   &nbsp;
-  <a href="images/showcase-device-prototype.jpg"><img src="images/showcase-device-prototype.jpg" width="42%" alt="EasyPicker v1.1 handheld prototype" /></a>
+  <a href="images/showcase-device-prototype.jpg"><img src="images/showcase-device-prototype.jpg" width="42%" alt="EasyPicker handheld prototype" /></a>
   <br />
-  <a href="images/showcase-device-open.jpg"><img src="images/showcase-device-open.jpg" width="42%" alt="EasyPicker v1.1 mounted on an arm, picker open" /></a>
+  <a href="images/showcase-device-open.jpg"><img src="images/showcase-device-open.jpg" width="42%" alt="EasyPicker mounted on an arm, picker open" /></a>
   &nbsp;
-  <a href="images/showcase-device-closed.jpg"><img src="images/showcase-device-closed.jpg" width="42%" alt="EasyPicker v1.1 mounted on an arm, picker closed" /></a>
+  <a href="images/showcase-device-closed.jpg"><img src="images/showcase-device-closed.jpg" width="42%" alt="EasyPicker mounted on an arm, picker closed" /></a>
 </p>
 
 <p align="center">
-  <sub>EasyPicker v1.1 hardware: picker assembly, handheld prototype, and mounted on an arm with the picker open and closed.</sub>
+  <sub>EasyPicker hardware: picker assembly, handheld prototype, and mounted on an arm with the picker open and closed.</sub>
 </p>
 
 <p align="center">
@@ -122,8 +122,7 @@ EasyPicker Twin connects over BLE on Windows. Build requirements and usage are i
 
 ## Protocols and documentation
 
-UART0 and BLE share one text command set (`!` control, `#` query / configuration, `>` motion)
-and one serialized 16-deep command queue; UART0 also carries single-letter tuning commands.
+UART0 and BLE share one text command set, the **Picker Command Set** (`!` control, `#` query / configuration, `>` motion), serialized through one command queue of 16 slots; UART0 also carries single-letter tuning commands.
 CAN is a binary frame protocol separate from the text set. Protocol references are in Chinese
 under [`docs/`](docs/README.md).
 
@@ -141,39 +140,136 @@ BLE advertises as `EasyPicker-<3-byte MAC suffix>` and is locked by default; sen
 
 ## Firmware design
 
-### Layers
+The firmware runs on the ESP32-S3 with ESP-IDF and FreeRTOS in seven tasks: `foc` owns core 1 and runs the three loops at ~4 kHz, while core 0 hosts `uart`, `nimble_host`, `command`, `picker`, `led` and `bletx`. UART0 and BLE use the Picker Command Set through one command queue of 16 slots; CAN uses its own TWAI frame protocol (Dummy-Robot) and is polled by the `picker` task every 10 ms and passed straight to the same `picker_gripper` state machine, bypassing the command queue.
 
-| Layer | Modules | Responsibility |
-| --- | --- | --- |
-| Application | `picker_gripper` | Picker state machine: start-up checks, homing and travel calibration, open/close with force control, contact detection, holding, idle parking, thermal derating, persistent config and status. Hardware access goes through `BoardHooks` callbacks. |
-| Access | `picker_proto`, `picker_link`, `picker_ble`, `picker_can` | `picker_proto` parses `!` `#` `>` text and dispatches control, query, motion and tuning lines. `picker_link` owns the 16-deep queue, per-channel PIN lock, rate limiting and the `!STOP` abort flag. `picker_ble` serves GATT replies and telemetry notifications; `picker_can` handles TWAI frames and the bus-silence watchdog. |
-| Motion | SimpleFOC (`foc_current`), MT6816 encoder, low-side current sense, MP6540GU driver | Current (iq/id), velocity and position loops run in the `foc` task and consume the target and limits set by the state machine. |
-| Feedback | `picker_led`, `picker_power`, `picker_imu` | Light language on the 24-LED ring derived from the picker state, bus voltage and NTC temperature, QMI8658 attitude. |
-| Platform | ESP-IDF MCPWM, SPI2, I2C, ADC1, TWAI, NimBLE, RMT | Peripheral drivers and RTOS scheduling. |
+In both diagrams, light-blue boxes are FreeRTOS tasks, grey cylinders are queues, the green box is the shared picker state machine, white boxes are processing stages or interfaces, and dashed arrows are replies or status feedback.
 
-### Tasks
+### Command path
 
-| Task | Core / priority | Stack | Period / wake | Work |
-| --- | --- | --- | --- | --- |
-| `foc` | 1 / 20 | 8 KB | 100 µs deadline, ~4 kHz effective | `motor.loopFOC()` then `motor.move(target)`: encoder read, phase current sense, three loops, PWM update. |
-| `uart` | 0 / 5 | 4 KB | 2 ms read poll | Assemble UART0 lines and submit them to the link queue; dumps the `X` wave buffer. |
-| `command` | 0 / 5 | 6 KB | 16-deep queue | Tuning lines go to the motor debug handler; `!` `#` `>` lines pass lock checks and reach `proto::execute`. |
-| `picker` | 0 / 4 | 3 KB | 10 ms | `gripper::update()`, IMU / power / CAN polling, CAN silence watchdog, status and stream telemetry, LED auto mode. |
-| `bletx` | 0 / 6 | 3 KB | reply / telemetry queue | GATT notify queued replies and telemetry frames, chunked to the negotiated MTU. |
-| `led` | 0 / 3 | 3 KB | 20 ms | Render the 24-LED ring for the active mode and publish the frame used by telemetry `0x04`. |
+```mermaid
+flowchart TB
+    subgraph PCS["Input · Picker Command Set"]
+        UART["UART0 serial<br/>115200 8N1"]
+        BLE["BLE radio<br/>GATT write"]
+    end
 
-NimBLE host tasks and the ESP-IDF idle tasks are omitted.
+    subgraph CANIN["Input · CAN frame protocol"]
+        CAN["CAN bus<br/>1 Mbit/s · 11-bit standard frames"]
+    end
 
-### Data flow
+    subgraph ACCESS["Access layer"]
+        UARTRX["UART RX task · uart<br/>byte-by-byte read, 2 ms timeout<br/>line assembly"]
+        NIMBLE["BLE host task · nimble_host<br/>event-driven · write callback<br/>submits lines"]
+        PARSE["Command parser<br/>control / query / motion / tuning"]
+        QUEUE[("Command queue<br/>16 slots")]
+        CMD["Command task · command<br/>dequeues one at a time"]
+        EXEC["Command dispatch<br/>auth check → control / query / motion"]
+        TUNING["Low-level tuning<br/>UART0 only"]
+        CANRX["CAN frame handling<br/>polled by picker task every 10 ms<br/>node ID / broadcast filter"]
+    end
 
-| Path | Topology |
-| --- | --- |
-| Text command | `UART0 or BLE → proto::parse → link queue (16 deep, BLE ≤ 40 cmd/s) → command task → proto::execute → picker_gripper` |
-| Tuning command | `UART0 line → proto::parse (debug) → same queue → command task → main.cpp handleLine → motor / encoder / ADC` |
-| CAN | `TWAI RX → can::poll (picker task) → picker_gripper` (no link queue; shares the same state machine) |
-| Motion output | `picker_gripper → BoardHooks → foc task (current / velocity / position loops) → MP6540GU` |
-| Telemetry | `picker_gripper + IMU + power + LED frame → picker task → BLE notify / CAN 0x33 / UART replies` |
-| Light language | `picker state → led::setMode → led task (20 ms) → 24-LED ring` |
+    subgraph APP["Application layer"]
+        GRIPPER["Picker state machine<br/>self-test · calibration · open/close<br/>hold · fault"]
+    end
+
+    subgraph OUT["Reply path"]
+        RESP["Reply routing<br/>back to the source channel"]
+        UARTOUT["UART0 output"]
+        REPLYQ[("BLE reply queue<br/>8 slots")]
+        BLETX["BLE TX task · bletx<br/>chunked to MTU"]
+        CANOUT["CAN replies / status events<br/>sent directly from picker task"]
+    end
+
+    UART --> UARTRX --> PARSE
+    BLE --> NIMBLE --> PARSE
+    PARSE --> QUEUE --> CMD
+    CMD -->|tuning line| TUNING
+    CMD -->|control / query / motion| EXEC --> GRIPPER
+    EXEC -.->|reply| RESP
+    RESP --> UARTOUT
+    RESP --> REPLYQ --> BLETX
+    CAN --> CANRX -->|own frame protocol · skips the queue| GRIPPER
+    GRIPPER -.->|"query reply / status event"| CANOUT
+
+    classDef task fill:#e9f1fb,stroke:#4a6fa5,stroke-width:1.5px,color:#16233a
+    classDef queue fill:#eef2f7,stroke:#7f90a6,stroke-width:1.2px,color:#16233a
+    classDef stage fill:#ffffff,stroke:#b9c7d8,stroke-width:1.2px,color:#1f2d3d
+    classDef state fill:#e8f5ef,stroke:#3f8f7a,stroke-width:1.5px,color:#14352c
+    class UARTRX,NIMBLE,CMD,BLETX task
+    class QUEUE,REPLYQ queue
+    class GRIPPER state
+    class UART,BLE,CAN,PARSE,EXEC,TUNING,CANRX,RESP,UARTOUT,CANOUT stage
+    style PCS fill:#f4f7fb,stroke:#d3dfec,stroke-width:1px,color:#33506f
+    style CANIN fill:#f4f7fb,stroke:#d3dfec,stroke-width:1px,color:#33506f
+    style ACCESS fill:#f4f7fb,stroke:#d3dfec,stroke-width:1px,color:#33506f
+    style APP fill:#eff8f4,stroke:#c9e3d9,stroke-width:1px,color:#2f6b5c
+    style OUT fill:#f4f7fb,stroke:#d3dfec,stroke-width:1px,color:#33506f
+    linkStyle default stroke:#8494a8,stroke-width:1.1px
+```
+
+The CAN bus uses its own Dummy-Robot frame protocol: frames are polled by the `picker` task
+every 10 ms and handed straight to the same picker state machine, bypassing the command queue;
+replies and status events go back out on CAN from that same task.
+
+### Tasks and data flow
+
+Seven tasks run in total: `uart`, `nimble_host`, `command`, `picker`, `led` and `bletx` on core 0, plus `foc` on core 1 (light-blue boxes below). `nimble_host` is created by the NimBLE port and the other six by firmware code. Queues, the state machine and the sampling stages are not tasks; IMU, bus voltage, NTC and CAN are all polled inside the `picker` task. ESP-IDF system tasks (IDLE0, IDLE1, Tmr Svc, etc.) are omitted.
+
+```mermaid
+flowchart TB
+    IMU["IMU attitude sampling"]
+    VBUS["Bus voltage sampling"]
+    NTC["NTC temperature sampling"]
+    CANRX["CAN bus receive"]
+
+    UART["UART RX task · uart<br/>byte-by-byte read, 2 ms timeout<br/>submits lines"]
+    NIMBLE["BLE host task · nimble_host<br/>event-driven · write callback<br/>submits lines"]
+    QCMD[("Command queue<br/>16 slots")]
+    CMD["Command task · command<br/>blocks on queue · one at a time<br/>includes UART0 tuning"]
+
+    PICKER["picker task<br/>10 ms period (100 Hz)<br/>sampling · state machine · CAN · framing"]
+    GRIPPER["Picker state machine<br/>self-test · calibration · open/close<br/>hold · fault"]
+    FOC["foc task<br/>~4 kHz<br/>current · velocity · position loops"]
+    MOTOR["Motor · encoder · phase current sensing"]
+
+    CANOUT["CAN replies / status events (0x33)"]
+    LED["LED task · led<br/>20 ms period (50 Hz)<br/>drives 24 ring LEDs"]
+    RING["24-LED ring"]
+    TQ[("BLE telemetry queue<br/>8 slots")]
+    RQ[("BLE reply queue<br/>8 slots")]
+    BLETX["BLE TX task · bletx<br/>event-driven (task notify)<br/>chunks to MTU"]
+    HOST["Desktop app"]
+
+    UART -->|text lines| QCMD
+    NIMBLE -->|text lines| QCMD
+    QCMD -->|one at a time| CMD
+    CMD -->|request| GRIPPER
+    CMD -.->|reply| RQ --> BLETX
+    PICKER -->|10 ms step| GRIPPER
+    GRIPPER -->|target / limits| FOC
+    FOC -->|PWM drive| MOTOR
+    MOTOR -.->|encoder / phase current feedback| FOC
+    MOTOR -.->|encoder angle| PICKER
+    IMU --> PICKER
+    VBUS --> PICKER
+    NTC --> PICKER
+    CANRX --> PICKER
+    PICKER -->|state change / query reply| CANOUT
+    PICKER -->|mode & progress| LED
+    LED -->|RMT pixel stream| RING
+    PICKER -->|"status / attitude / sync / LED frame"| TQ --> BLETX
+    BLETX -->|BLE notify| HOST
+
+    classDef task fill:#e9f1fb,stroke:#4a6fa5,stroke-width:1.5px,color:#16233a
+    classDef queue fill:#eef2f7,stroke:#7f90a6,stroke-width:1.2px,color:#16233a
+    classDef stage fill:#ffffff,stroke:#b9c7d8,stroke-width:1.2px,color:#1f2d3d
+    classDef state fill:#e8f5ef,stroke:#3f8f7a,stroke-width:1.5px,color:#14352c
+    class UART,NIMBLE,CMD,PICKER,LED,BLETX,FOC task
+    class QCMD,TQ,RQ queue
+    class GRIPPER state
+    class IMU,VBUS,NTC,CANRX,MOTOR,CANOUT,RING,HOST stage
+    linkStyle default stroke:#8494a8,stroke-width:1.1px
+```
 
 The light language follows the picker state: warm-white boot sweep, three-stage green self-check,
 green idle breath, blue arc whose length is the opening, orange hold pulses, red fault square wave

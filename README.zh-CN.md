@@ -25,17 +25,17 @@
 </p>
 
 <p align="center">
-  <a href="images/showcase-device-gripper.jpg"><img src="images/showcase-device-gripper.jpg" width="42%" alt="EasyPicker v1.1 夹爪整机" /></a>
+  <a href="images/showcase-device-gripper.jpg"><img src="images/showcase-device-gripper.jpg" width="42%" alt="EasyPicker 夹爪整机" /></a>
   &nbsp;
-  <a href="images/showcase-device-prototype.jpg"><img src="images/showcase-device-prototype.jpg" width="42%" alt="EasyPicker v1.1 手持样机" /></a>
+  <a href="images/showcase-device-prototype.jpg"><img src="images/showcase-device-prototype.jpg" width="42%" alt="EasyPicker 手持样机" /></a>
   <br />
-  <a href="images/showcase-device-open.jpg"><img src="images/showcase-device-open.jpg" width="42%" alt="EasyPicker v1.1 装在机械臂上，夹爪张开" /></a>
+  <a href="images/showcase-device-open.jpg"><img src="images/showcase-device-open.jpg" width="42%" alt="EasyPicker 装在机械臂上，夹爪张开" /></a>
   &nbsp;
-  <a href="images/showcase-device-closed.jpg"><img src="images/showcase-device-closed.jpg" width="42%" alt="EasyPicker v1.1 装在机械臂上，夹爪闭合" /></a>
+  <a href="images/showcase-device-closed.jpg"><img src="images/showcase-device-closed.jpg" width="42%" alt="EasyPicker 装在机械臂上，夹爪闭合" /></a>
 </p>
 
 <p align="center">
-  <sub>EasyPicker v1.1 实物：夹爪整机、手持样机，以及装在机械臂上张开与闭合的状态。</sub>
+  <sub>EasyPicker 实物：夹爪整机、手持样机，以及装在机械臂上张开与闭合的状态。</sub>
 </p>
 
 <p align="center">
@@ -113,7 +113,7 @@ EasyPicker Twin 在 Windows 上通过 BLE 连接。构建环境与使用说明�
 
 ## 协议与文档
 
-UART0 与 BLE 共用一套文本指令（`!` 控制、`#` 查询 / 配置、`>` 运动）和同一条 16 深串行命令队列；UART0 同时承载单字母底层调参指令。
+UART0 与 BLE 共用同一套文本指令集 **Picker Command Set**（`!` 控制、`#` 查询 / 配置、`>` 运动），由同一条容量 16 条的命令队列串行执行；UART0 同时承载单字母底层调参指令。
 CAN 是独立的二进制帧协议。协议文档统一收在 [`docs/`](docs/README.md)。
 
 | 接口 | 传输 | 文档 |
@@ -128,39 +128,134 @@ BLE 广播名为 `EasyPicker-<MAC 后 3 字节>`，连接后默认锁定，需�
 
 ## 固件架构
 
-### 分层
+固件运行在 ESP32-S3（ESP-IDF + FreeRTOS）上，共 7 个任务：`foc` 独占 core1 跑三环（约 4 kHz），core0 承载 `uart`、`nimble_host`、`command`、`picker`、`led`、`bletx` 六个任务。UART0 与 BLE 共用 Picker Command Set，经容量 16 条的命令队列串行执行；CAN 使用独立的 TWAI 帧协议，由 `picker` 任务每 10 ms 轮询后直接调用同一个 `picker_gripper` 状态机，不经过命令队列。
 
-| 层 | 模块 | 职责 |
-| --- | --- | --- |
-| 业务层 | `picker_gripper` | 夹爪状态机：启动自检、回零与行程标定、带力度控制的张开 / 闭合、接触检测、保持与空闲停泊、过温降额、参数持久化与状态汇总。对下通过 `BoardHooks` 回调访问硬件。 |
-| 接入层 | `picker_proto`、`picker_link`、`picker_ble`、`picker_can` | `picker_proto` 解析 `!` `#` `>` 文本并分发控制、查询、运动与调参行；`picker_link` 管理 16 深队列、按通道 PIN 锁定、限速与 `!STOP` 中止标志；`picker_ble` 负责 GATT 应答与遥测通知；`picker_can` 处理 TWAI 帧与总线静默看门狗。 |
-| 运动层 | SimpleFOC（`foc_current`）、MT6816 编码器、低边电流采样、MP6540GU 驱动 | 电流（iq/id）、速度、位置三环在 `foc` 任务中运行，消费状态机给出的目标与限幅。 |
-| 反馈层 | `picker_led`、`picker_power`、`picker_imu` | 24 颗灯环的灯语（由夹爪状态驱动）、母线电压与 NTC 温度、QMI8658 姿态。 |
-| 平台层 | ESP-IDF MCPWM、SPI2、I2C、ADC1、TWAI、NimBLE、RMT | 外设驱动与 RTOS 调度。 |
+两幅图中浅蓝框为 FreeRTOS 任务，灰色圆柱为队列，绿色框为共享的夹爪状态机，白框为处理阶段或外设接口，虚线为应答 / 状态回传。
 
-### 任务
+### 指令通路
 
-| 任务 | 核心 / 优先级 | 栈 | 周期 / 唤醒 | 工作 |
-| --- | --- | --- | --- | --- |
-| `foc` | 1 / 20 | 8 KB | 100 µs 截止时间，实际约 4 kHz | 依次执行 `motor.loopFOC()` 与 `motor.move(target)`：读编码器、采相电流、三环运算、更新 PWM。 |
-| `uart` | 0 / 5 | 4 KB | 2 ms 读轮询 | 拼 UART0 行并提交到链路队列；顺带输出 `X` 录制的波形缓冲。 |
-| `command` | 0 / 5 | 6 KB | 16 深队列 | 调参行走底层调试处理；`!` `#` `>` 行经锁定检查后交给 `proto::execute`。 |
-| `picker` | 0 / 4 | 3 KB | 10 ms | `gripper::update()`，轮询 IMU / 电源 / CAN，CAN 静默看门狗，状态与流遥测，自动灯语模式。 |
-| `bletx` | 0 / 6 | 3 KB | 应答 / 遥测队列 | 按协商 MTU 分片发送排队的 GATT 应答与遥测通知。 |
-| `led` | 0 / 3 | 3 KB | 20 ms | 按当前模式渲染 24 颗灯环，并发布遥测帧 `0x04` 使用的灯环数据。 |
+```mermaid
+flowchart TB
+    subgraph PCS["输入 · Picker Command Set"]
+        UART["UART0 串口<br/>115200 8N1"]
+        BLE["BLE 无线<br/>GATT 写入"]
+    end
 
-NimBLE 主机任务与 ESP-IDF 空闲任务未列出。
+    subgraph CANIN["输入 · CAN 帧协议"]
+        CAN["CAN 总线<br/>1 Mbit/s · 11 位标准帧"]
+    end
 
-### 数据流
+    subgraph ACCESS["接入层"]
+        UARTRX["UART 接收任务 · uart<br/>逐字节读取 · 2 ms 超时<br/>按行拼接"]
+        NIMBLE["BLE 协议栈任务 · nimble_host<br/>事件驱动 · 写回调逐行提交"]
+        PARSE["指令解析<br/>控制 / 查询 / 运动 / 调参"]
+        QUEUE[("命令队列<br/>容量 16 条")]
+        CMD["命令任务 · command<br/>逐条出队执行"]
+        EXEC["指令执行<br/>鉴权 → 控制 / 查询 / 运动"]
+        TUNING["底层调参<br/>仅 UART0"]
+        CANRX["CAN 帧处理<br/>picker 任务每 10 ms 轮询<br/>节点号 / 广播过滤"]
+    end
 
-| 路径 | 拓扑 |
-| --- | --- |
-| 文本指令 | `UART0 或 BLE → proto::parse → link 队列（16 深，BLE ≤ 40 条/s）→ command 任务 → proto::execute → picker_gripper` |
-| 调参指令 | `UART0 行 → proto::parse（debug）→ 同一条队列 → command 任务 → main.cpp handleLine → 电机 / 编码器 / ADC` |
-| CAN | `TWAI RX → can::poll（picker 任务）→ picker_gripper`（不经 link 队列，共用同一业务状态机） |
-| 运动输出 | `picker_gripper → BoardHooks → foc 任务（电流 / 速度 / 位置三环）→ MP6540GU` |
-| 遥测 | `picker_gripper + IMU + 电源 + 灯环帧 → picker 任务 → BLE 通知 / CAN 0x33 / UART 应答` |
-| 灯语 | `夹爪状态 → led::setMode → led 任务（20 ms）→ 24 颗灯环` |
+    subgraph APP["业务层"]
+        GRIPPER["夹爪状态机<br/>自检 · 标定 · 开合<br/>保压 · 故障"]
+    end
+
+    subgraph OUT["应答出口"]
+        RESP["应答回填<br/>按来源通道返回"]
+        UARTOUT["UART0 输出"]
+        REPLYQ[("BLE 应答队列<br/>容量 8 条")]
+        BLETX["BLE 发送任务 · bletx<br/>按 MTU 分片"]
+        CANOUT["CAN 应答 / 状态事件<br/>picker 任务内直接发送"]
+    end
+
+    UART --> UARTRX --> PARSE
+    BLE --> NIMBLE --> PARSE
+    PARSE --> QUEUE --> CMD
+    CMD -->|调参指令| TUNING
+    CMD -->|控制 / 查询 / 运动| EXEC --> GRIPPER
+    EXEC -.->|应答| RESP
+    RESP --> UARTOUT
+    RESP --> REPLYQ --> BLETX
+    CAN --> CANRX -->|独立帧协议 · 不经队列| GRIPPER
+    GRIPPER -.->|查询应答 / 状态事件| CANOUT
+
+    classDef task fill:#e9f1fb,stroke:#4a6fa5,stroke-width:1.5px,color:#16233a
+    classDef queue fill:#eef2f7,stroke:#7f90a6,stroke-width:1.2px,color:#16233a
+    classDef stage fill:#ffffff,stroke:#b9c7d8,stroke-width:1.2px,color:#1f2d3d
+    classDef state fill:#e8f5ef,stroke:#3f8f7a,stroke-width:1.5px,color:#14352c
+    class UARTRX,NIMBLE,CMD,BLETX task
+    class QUEUE,REPLYQ queue
+    class GRIPPER state
+    class UART,BLE,CAN,PARSE,EXEC,TUNING,CANRX,RESP,UARTOUT,CANOUT stage
+    style PCS fill:#f4f7fb,stroke:#d3dfec,stroke-width:1px,color:#33506f
+    style CANIN fill:#f4f7fb,stroke:#d3dfec,stroke-width:1px,color:#33506f
+    style ACCESS fill:#f4f7fb,stroke:#d3dfec,stroke-width:1px,color:#33506f
+    style APP fill:#eff8f4,stroke:#c9e3d9,stroke-width:1px,color:#2f6b5c
+    style OUT fill:#f4f7fb,stroke:#d3dfec,stroke-width:1px,color:#33506f
+    linkStyle default stroke:#8494a8,stroke-width:1.1px
+```
+
+CAN 总线使用独立的 Dummy-Robot 帧协议：帧由 `picker` 任务每 10 ms 轮询读入，直接交给同一个夹爪状态机，不经过命令队列；应答与状态事件也由该任务直接发回 CAN 总线。
+
+### 任务与数据流
+
+固件共 7 个任务：`uart`、`nimble_host`、`command`、`picker`、`led`、`bletx` 在 core 0，`foc` 独占 core 1（下图浅蓝框）。`nimble_host` 由 NimBLE 端口创建，其余 6 个由固件代码创建；命令队列、夹爪状态机和各采样环节不是任务，IMU、母线、NTC、CAN 均在 `picker` 任务内轮询。ESP-IDF 系统任务（IDLE0、IDLE1、Tmr Svc 等）未画出。
+
+```mermaid
+flowchart TB
+    IMU["IMU 姿态采样"]
+    VBUS["母线电压采样"]
+    NTC["NTC 温度采样"]
+    CANRX["CAN 总线接收"]
+
+    UART["UART 接收任务 · uart<br/>逐字节读取 · 2 ms 超时<br/>按行提交"]
+    NIMBLE["BLE 协议栈任务 · nimble_host<br/>事件驱动 · 写回调按行提交"]
+    QCMD[("命令队列<br/>容量 16 条")]
+    CMD["命令任务 · command<br/>阻塞取命令 · 逐条执行<br/>含 UART0 底层调参"]
+
+    PICKER["picker 任务<br/>10 ms 周期（100 Hz）<br/>采样 · 步进状态机 · CAN · 组帧"]
+    GRIPPER["夹爪状态机<br/>自检 · 标定 · 开合<br/>保压 · 故障"]
+    FOC["foc 任务<br/>约 4 kHz<br/>电流环 · 速度环 · 位置环"]
+    MOTOR["电机 · 编码器 · 相电流采样"]
+
+    CANOUT["CAN 应答 / 状态事件（0x33）"]
+    LED["LED 任务 · led<br/>20 ms 周期（50 Hz）<br/>刷新 24 颗灯环"]
+    RING["24 颗灯环"]
+    TQ[("BLE 遥测队列<br/>容量 8 条")]
+    RQ[("BLE 应答队列<br/>容量 8 条")]
+    BLETX["BLE 发送任务 · bletx<br/>事件驱动（任务通知）<br/>按 MTU 分片发送"]
+    HOST["上位机"]
+
+    UART -->|文本行| QCMD
+    NIMBLE -->|文本行| QCMD
+    QCMD -->|逐条| CMD
+    CMD -->|下发请求| GRIPPER
+    CMD -.->|应答| RQ --> BLETX
+    PICKER -->|每 10 ms 步进| GRIPPER
+    GRIPPER -->|目标值 / 限幅| FOC
+    FOC -->|PWM 驱动| MOTOR
+    MOTOR -.->|编码器 / 相电流反馈| FOC
+    MOTOR -.->|编码器角度| PICKER
+    IMU --> PICKER
+    VBUS --> PICKER
+    NTC --> PICKER
+    CANRX --> PICKER
+    PICKER -->|状态变化 / 查询应答| CANOUT
+    PICKER -->|模式与进度| LED
+    LED -->|RMT 像素流| RING
+    PICKER -->|"状态 / 姿态 / 同步 / 灯环帧"| TQ --> BLETX
+    BLETX -->|BLE 通知| HOST
+
+    classDef task fill:#e9f1fb,stroke:#4a6fa5,stroke-width:1.5px,color:#16233a
+    classDef queue fill:#eef2f7,stroke:#7f90a6,stroke-width:1.2px,color:#16233a
+    classDef stage fill:#ffffff,stroke:#b9c7d8,stroke-width:1.2px,color:#1f2d3d
+    classDef state fill:#e8f5ef,stroke:#3f8f7a,stroke-width:1.5px,color:#14352c
+    class UART,NIMBLE,CMD,PICKER,LED,BLETX,FOC task
+    class QCMD,TQ,RQ queue
+    class GRIPPER state
+    class IMU,VBUS,NTC,CANRX,MOTOR,CANOUT,RING,HOST stage
+    linkStyle default stroke:#8494a8,stroke-width:1.1px
+```
 
 灯语由业务状态自动驱动：上电暖白扫环、三项自检青绿递进、就绪绿色呼吸、运动中蓝色弧光（弧长即开度）、夹持橙色双脉冲、故障红色方波、阻塞红色闪码（欠压 / 过温 / 驱动 / 编码器分别为 1–4 下）、主动停止白灯低亮、未标定品红心跳；`#LED r g b` 可切入手动色，`#LED 0` 归还自动。
 
