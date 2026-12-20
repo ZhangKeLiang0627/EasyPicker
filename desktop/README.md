@@ -5,7 +5,7 @@
 <h1 align="center">EasyPicker Twin</h1>
 
 <p align="center">
-  EasyPicker 2808 夹爪的上位机：3D 数字孪生、实时遥测与录放控制台
+  EasyPicker 上位机：3D 数字孪生、实时遥测与录放控制台
 </p>
 
 <p align="center">
@@ -58,7 +58,7 @@ npm run tauri build -- --no-bundle      # 构建免安装可执行文件
 python desktop/tools/step_to_glb.py
 ```
 
-脚本跳过 PCB 装配与 2804 电机（本机为 2808），输出 `body`、`gripL`、`gripR`、`gear`、`ring`（灯环扩散罩）五个节点。运行时按开度 `opening` 驱动：
+脚本按装配名称筛选出参与运动与着色的部件，输出 `body`、`gripL`、`gripR`、`gear`、`ring`（灯环扩散罩）五个节点。运行时按开度 `opening` 驱动：
 
 - `gripL.x = +(1 - opening) × 24.1`
 - `gripR.x = -(1 - opening) × 24.1`
@@ -68,5 +68,5 @@ python desktop/tools/step_to_glb.py
 
 ## 录制与协议
 
-- **JSONL 录制**：每行一个事件，`t` 为 Unix 毫秒时间戳，`k` 为 `telem` / `reply` / `cmd`，`d` 为 `telem` / `reply` 的原始字节 hex，`s` 为 `cmd` 的指令文本（`!UNLOCK` 的 PIN 掩码为 `••••••`）。
+- **JSONL 录制**：每行一个事件，`t` 为 Unix 毫秒时间戳，`k` 为 `telem` / `reply` / `cmd`，`d` 为 `telem` / `reply` 的原始字节 hex，`s` 为 `cmd` 的指令文本。
 - **协议文档**：见 [`docs/gripper-protocol.md`](../docs/gripper-protocol.md) 第 8 节（BLE 通道）与第 9 节（遥测帧）。
