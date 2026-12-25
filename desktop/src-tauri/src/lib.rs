@@ -37,6 +37,37 @@ fn norm_addr(addr: &str) -> String {
         .collect()
 }
 
+/// CoreBluetooth (macOS) does not expose a MAC address: every peripheral reports
+/// the zero BDAddr. Fall back to the platform identifier (a stable UUID) there so
+/// device identity, storage and reconnects stay unambiguous.
+fn is_zero_addr(addr: &str) -> bool {
+    let n = norm_addr(addr);
+    n.is_empty() || n.chars().all(|c| c == '0')
+}
+
+fn device_id(peripheral: &Peripheral) -> String {
+    let addr = peripheral.address().to_string();
+    if is_zero_addr(&addr) {
+        peripheral.id().to_string()
+    } else {
+        addr
+    }
+}
+
+fn same_device(peripheral: &Peripheral, address: &str) -> bool {
+    let wanted = address.trim();
+    if wanted.is_empty() {
+        return false;
+    }
+    if peripheral.id().to_string().eq_ignore_ascii_case(wanted) {
+        return true;
+    }
+    if is_zero_addr(wanted) {
+        return false;
+    }
+    norm_addr(&peripheral.address().to_string()) == norm_addr(wanted)
+}
+
 #[derive(Clone, Serialize)]
 struct BleEvent {
     kind: &'static str,
@@ -95,10 +126,9 @@ async fn scan_for(address: Option<&str>, duration_ms: u64) -> Result<Vec<Periphe
     let _ = adapter.stop_scan().await;
     let peripherals = peripherals?;
     if let Some(target) = address {
-        let target = norm_addr(target);
         Ok(peripherals
             .into_iter()
-            .filter(|p| norm_addr(&p.address().to_string()) == target)
+            .filter(|p| same_device(p, target))
             .collect())
     } else {
         Ok(peripherals)
@@ -121,7 +151,7 @@ async fn ble_scan() -> Result<Vec<DeviceInfo>, String> {
         let rssi = props.as_ref().and_then(|p| p.rssi);
         let connected = peripheral.is_connected().await.unwrap_or(false);
         devices.push(DeviceInfo {
-            address: peripheral.address().to_string(),
+            address: device_id(&peripheral),
             name,
             rssi,
             connected,
@@ -156,7 +186,7 @@ async fn ble_connect(
     let target = norm_addr(&address);
     let mut found: Option<Peripheral> = None;
     for peripheral in adapter.peripherals().await.map_err(|e| e.to_string())? {
-        if norm_addr(&peripheral.address().to_string()) == target {
+        if same_device(&peripheral, &address) {
             found = Some(peripheral);
             break;
         }
@@ -216,12 +246,13 @@ async fn ble_connect(
     let name = props
         .and_then(|p| p.local_name)
         .unwrap_or_else(|| format!("EasyPicker-{}", &target[target.len().saturating_sub(6)..]));
+    let id = device_id(&peripheral);
 
     let epoch = {
         let mut inner = state.inner.lock().unwrap();
         inner.peripheral = Some(peripheral.clone());
         inner.cmd_char = Some(cmd_char);
-        inner.address = Some(peripheral.address().to_string());
+        inner.address = Some(id);
         inner.name = Some(name);
         inner.connected = true;
         inner.epoch += 1;
