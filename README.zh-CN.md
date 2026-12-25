@@ -109,7 +109,7 @@ idf.py -p PORT flash          # 通过 USB 口（USB Serial/JTAG）烧录
 
 ### 上位机
 
-EasyPicker Twin 在 Windows 上通过 BLE 连接。构建环境与使用说明见 [`desktop/README.md`](desktop/README.md)。
+EasyPicker Twin 在 Windows / macOS 上通过 BLE 连接。构建环境与使用说明见 [`desktop/README.md`](desktop/README.md)。
 
 ## 协议与文档
 

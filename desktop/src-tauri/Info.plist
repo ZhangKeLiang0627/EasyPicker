@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>NSBluetoothAlwaysUsageDescription</key>
+  <string>EasyPicker Twin 通过蓝牙 BLE 扫描、连接并控制 EasyPicker 夹爪。</string>
+  <key>NSBluetoothPeripheralUsageDescription</key>
+  <string>EasyPicker Twin 通过蓝牙 BLE 扫描、连接并控制 EasyPicker 夹爪。</string>
+  <key>NSDocumentsFolderUsageDescription</key>
+  <string>EasyPicker Twin 将录制文件与导出数据保存到「文稿/EasyPicker」目录。</string>
+</dict>
+</plist>

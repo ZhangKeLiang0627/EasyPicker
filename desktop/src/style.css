@@ -1,6 +1,6 @@
 :root {
   color-scheme: dark;
-  --mono: "JetBrains Mono", "Cascadia Mono", Consolas, "Courier New", monospace;
+  --mono: "JetBrains Mono", "Cascadia Mono", Consolas, "SF Mono", Menlo, "Courier New", monospace;
 
   --bg: #0a0e14;
   --panel: #0f151e;

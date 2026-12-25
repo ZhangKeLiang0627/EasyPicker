@@ -11,6 +11,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/Tauri-2-24C8DB?logo=tauri&logoColor=white" alt="Tauri 2" />
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6?logo=windows&logoColor=white" alt="Windows 10/11" />
+  <img src="https://img.shields.io/badge/macOS-13%2B-000000?logo=apple&logoColor=white" alt="macOS 13+" />
   <a href="../LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg" alt="Apache 2.0" /></a>
 </p>
 
@@ -40,7 +41,9 @@
 
 ## 构建与运行
 
-环境要求：Node.js 20+、Rust（MSVC 工具链）、WebView2（Windows 10 / 11 自带）。
+环境要求：Node.js 20+、Rust 工具链；Windows 另需 MSVC 工具链与 WebView2（Windows 10 / 11 自带），macOS 另需 Xcode Command Line Tools（WebKit 由系统提供）。
+
+### Windows
 
 ```bash
 cd desktop
@@ -49,7 +52,24 @@ npm run tauri dev                       # 开发模式
 npm run tauri build -- --no-bundle      # 构建免安装可执行文件
 ```
 
-产物位于 `src-tauri/target/release/easypicker-twin.exe`，前端与 3D 模型已内嵌，单文件即可运行。当前仅在 Windows 上构建与验证。
+产物位于 `src-tauri/target/release/easypicker-twin.exe`，前端与 3D 模型已内嵌，单文件即可运行。
+
+### macOS
+
+```bash
+cd desktop
+npm install
+npm run tauri dev                       # 开发模式
+npm run tauri build                     # 打包 .app 与 .dmg
+```
+
+产物位于 `src-tauri/target/release/bundle/macos/EasyPicker Twin.app` 与 `src-tauri/target/release/bundle/dmg/`。平台相关的打包配置在 `src-tauri/tauri.macos.conf.json`，蓝牙与「文稿」目录用途说明在 `src-tauri/Info.plist`。
+
+- 首次扫描会弹出蓝牙授权，需在「系统设置 → 隐私与安全性 → 蓝牙」中允许。
+- `npm run tauri dev` 直接运行裸二进制，蓝牙权限记在启动终端上；验收或日常使用建议用 `tauri build` 产出的 `.app`。
+- macOS 不向应用暴露蓝牙 MAC 地址，设备列表显示的是系统分配的设备标识（UUID）前 8 位；完整标识只在本机稳定，保存的「上次设备」不能跨机器通用。
+- 默认导出目录同为 `~/Documents/EasyPicker/`，首次保存会请求访问「文稿」文件夹。
+- DMG 打包阶段会用 AppleScript 调整 Finder 窗口布局，首次在交互式终端执行 `npm run tauri build` 时需在弹窗中允许「控制 Finder」；CI 或无人值守环境只打包 `.app`：`npm run tauri build -- --bundles app`。
 
 ## 3D 模型
 

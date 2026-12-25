@@ -20,6 +20,7 @@ import { StripChart } from "./chart";
 import { createTwin, type Twin, type TwinViewPreset } from "./twin";
 import { REPLAY_SPEEDS, initSettings, onSettingsChange, resolveTheme, settings, updateSettings, type Settings } from "./settings";
 import { applyDomI18n, onLocaleChange, resolveLocale, setLocale, t } from "./i18n";
+import { shortDeviceId } from "./platform";
 import { DeviceStore } from "./device-config";
 import { initSettingsPanel, type ExportResult, type SettingsPanel } from "./settings-panel";
 import {
@@ -814,7 +815,7 @@ function scheduleReconnect(): void {
     reconnectAttempt = 0;
     return;
   }
-  logLine("sys", t("log.reconnecting", { address: link.address, attempt: reconnectAttempt }));
+  logLine("sys", t("log.reconnecting", { address: shortDeviceId(link.address ?? ""), attempt: reconnectAttempt }));
   reconnectTimer = window.setTimeout(() => {
     reconnectTimer = null;
     if (link.address) void connectTo(link.address, link.name, reconnectAttempt > 0);
@@ -827,7 +828,7 @@ async function connectTo(address: string, name: string | undefined, isRetry: boo
   manualDisconnectFlag = false;
   link.connecting = true;
   updateConnUI();
-  logLine("sys", t("log.connecting", { target: name || address }));
+  logLine("sys", t("log.connecting", { target: name || shortDeviceId(address) }));
   try {
     const info = await bridge.connect(address);
     resetTelemetryState();
@@ -835,7 +836,7 @@ async function connectTo(address: string, name: string | undefined, isRetry: boo
     link.connecting = false;
     link.address = address;
     const infoName = /name=([^\s]+)/.exec(info)?.[1];
-    link.name = name || infoName || address;
+    link.name = name || infoName || shortDeviceId(address);
     reconnectAttempt = 0;
     try {
       localStorage.setItem(LAST_KEY, JSON.stringify({ address, name: link.name, rssi: link.rssi }));
@@ -843,7 +844,7 @@ async function connectTo(address: string, name: string | undefined, isRetry: boo
     } catch {
       /* ignore */
     }
-    logLine("sys", `${t("log.connected", { name: link.name, address })}${info ? ` · ${info}` : ""}`);
+    logLine("sys", `${t("log.connected", { name: link.name, address: shortDeviceId(address) })}${info ? ` · ${info}` : ""}`);
     updateConnUI();
     // Handshake: identify, status, config snapshot.
     void sendCmd("#INFO", false);
@@ -942,11 +943,11 @@ function updateConnUI(): void {
 
   if (link.connected) {
     el.connName.textContent = link.name || link.address || t("topbar.connected");
-    el.connSub.textContent = `${link.address ?? ""}${link.rssi !== null ? ` · RSSI ${link.rssi} dBm` : ""}`;
+    el.connSub.textContent = `${shortDeviceId(link.address ?? "")}${link.rssi !== null ? ` · RSSI ${link.rssi} dBm` : ""}`;
     el.btnConnect.textContent = t("topbar.disconnect");
   } else if (link.connecting) {
     el.connName.textContent = t("topbar.connecting");
-    el.connSub.textContent = link.address ?? "—";
+    el.connSub.textContent = link.address ? shortDeviceId(link.address) : "—";
     el.btnConnect.textContent = t("topbar.connecting");
   } else {
     el.connName.textContent = t("topbar.disconnected");
@@ -1365,7 +1366,7 @@ function renderDevices(devices: DeviceInfo[]): void {
     n.textContent = device.name;
     const a = document.createElement("div");
     a.className = "a";
-    a.textContent = device.address;
+    a.textContent = shortDeviceId(device.address);
     left.append(n, a);
     const r = document.createElement("div");
     r.className = "r";
@@ -1754,7 +1755,7 @@ async function boot(): Promise<void> {
         if (!raw) return "";
         const saved = JSON.parse(raw) as { address?: string; name?: string };
         if (!saved.address) return "";
-        return saved.name ? `${saved.name} · ${saved.address}` : saved.address;
+        return saved.name ? `${saved.name} · ${shortDeviceId(saved.address)}` : shortDeviceId(saved.address);
       } catch {
         return "";
       }
@@ -2057,7 +2058,7 @@ async function boot(): Promise<void> {
       const saved = JSON.parse(savedRaw) as { address?: string; name?: string; rssi?: number | null };
       if (saved.address) {
         link.rssi = saved.rssi ?? null;
-        logLine("sys", t("log.autoConnectLast", { device: saved.name ?? saved.address ?? "" }));
+        logLine("sys", t("log.autoConnectLast", { device: saved.name ?? shortDeviceId(saved.address ?? "") }));
         void connectTo(saved.address, saved.name, false);
       }
     }
