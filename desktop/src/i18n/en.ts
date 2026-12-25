@@ -18,7 +18,7 @@ export const en: Record<MessageKey, string> = {
   "topbar.replay": "Replay…",
   "topbar.stopReplay": "Stop replay",
   "topbar.settings": "Settings",
-  "topbar.settingsTitle": "Settings (Ctrl+,)",
+  "topbar.settingsTitle": "Settings ({mod})",
   "topbar.lockChipTitle": "BLE channel lock state · click to jump to the unlock field",
   "topbar.stopTitle": "Stop immediately and disable the driver bridge",
   "topbar.record": "Record",

@@ -34,6 +34,7 @@ import {
   type ParamKey,
   type ParamSpec,
 } from "./device-config";
+import { isMac } from "./platform";
 
 export interface LayoutBridge {
   get(): { panelW: number; logH: number };
@@ -1052,7 +1053,8 @@ export function initSettingsPanel(deps: SettingsPanelDeps): SettingsPanel {
 
   byId<HTMLButtonElement>("btn-settings").addEventListener("click", () => open("appearance"));
   window.addEventListener("keydown", (event) => {
-    if (event.ctrlKey && !event.altKey && !event.shiftKey && event.key === ",") {
+    const modKey = isMac ? event.metaKey : event.ctrlKey;
+    if (modKey && !event.altKey && !event.shiftKey && event.key === ",") {
       event.preventDefault();
       if (dialog.open) requestClose();
       else open("appearance");

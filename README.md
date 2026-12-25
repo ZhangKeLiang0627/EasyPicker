@@ -119,7 +119,7 @@ First run over UART0:
 
 ### Desktop app
 
-EasyPicker Twin connects over BLE on Windows. Build requirements and usage are in
+EasyPicker Twin connects over BLE on Windows and macOS. Build requirements and usage are in
 [`desktop/README.md`](desktop/README.md).
 
 ## Protocols and documentation

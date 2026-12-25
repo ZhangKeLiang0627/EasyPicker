@@ -16,7 +16,7 @@ export const zh = {
   "topbar.replay": "回放…",
   "topbar.stopReplay": "停止回放",
   "topbar.settings": "设置",
-  "topbar.settingsTitle": "设置 (Ctrl+,)",
+  "topbar.settingsTitle": "设置 ({mod})",
   "topbar.lockChipTitle": "BLE 通道锁定状态 · 点击跳到解锁输入框",
   "topbar.stopTitle": "立即停止并断开驱动桥",
   "topbar.record": "录制",

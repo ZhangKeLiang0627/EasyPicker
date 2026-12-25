@@ -1,5 +1,6 @@
 import { en } from "./en";
 import { zh, type MessageKey } from "./zh";
+import { MOD_COMBO } from "../platform";
 
 export type { MessageKey };
 
@@ -54,7 +55,7 @@ function lookup(key: string): string | undefined {
 }
 
 export function t(key: MessageKey, vars?: Record<string, string | number>): string {
-  const template = lookup(key) ?? key;
+  const template = (lookup(key) ?? key).replace(/\{mod\}/g, MOD_COMBO);
   if (!vars) return template;
   return template.replace(/\{(\w+)\}/g, (whole, name: string) => {
     const value = vars[name];
@@ -75,7 +76,7 @@ function translateKey(key: string): string | null {
     console.warn(`[i18n] missing key: ${key}`);
     return null;
   }
-  return text;
+  return text.replace(/\{mod\}/g, MOD_COMBO);
 }
 
 export function applyDomI18n(root: ParentNode = document): void {
